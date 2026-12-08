@@ -59,6 +59,8 @@ final class EventSourcedHistoryRelationManager extends RelationManager
 
     private ?bool $canRestore = null;
 
+    private ?bool $canRollBack = null;
+
     #[Override]
     public static function canViewForRecord(Model $ownerRecord, string $pageClass): bool
     {
@@ -241,6 +243,15 @@ final class EventSourcedHistoryRelationManager extends RelationManager
     }
 
     /**
+     * Restoring also rewrites what visitors see, so on a page whose changes go
+     * to review it needs the page's publish ability as well. Memoised.
+     */
+    private function canRollBackVersions(): bool
+    {
+        return $this->canRollBack ??= resolve(EventSourcedRestoreAccess::class)->allowsRestore($this->getOwnerRecord());
+    }
+
+    /**
      * The rollback permission and the page policy's update decision, both in the
      * page's own site team. Memoised for the request: every row asks.
      */
@@ -356,10 +367,10 @@ final class EventSourcedHistoryRelationManager extends RelationManager
             // user lacks permission.
             ->visible(fn (PageRevision $record): bool => $record->version !== $headVersion
                 && $this->directionFor($record, $activeContentVersion) !== RollbackDirection::Current
-                && $this->canRestoreVersions())
+                && $this->canRollBackVersions())
             // Server-side guard: visibility alone hides the button but does not
             // stop a forged action request from executing the restore.
-            ->authorize(fn (): bool => $this->canRestoreVersions())
+            ->authorize(fn (): bool => $this->canRollBackVersions())
             ->modalHeading(fn (PageRevision $record): string => __(
                 $this->directionFor($record, $activeContentVersion)->headingKey(),
                 ['version' => $record->version],
@@ -457,6 +468,10 @@ final class EventSourcedHistoryRelationManager extends RelationManager
                         ->success()
                         ->title(__($this->directionFor($record, $activeContentVersion)->doneKey()))
                         ->send();
+
+                    // The page editor reloads on this, so its form holds the
+                    // restored content and a later save cannot write the old back.
+                    $this->dispatch('page-version-restored', pageId: (int) $page->getKey());
                 } catch (RollbackBlocked $rollbackBlocked) {
                     Notification::make()
                         ->danger()
