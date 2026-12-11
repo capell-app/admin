@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\RelationManagers;
 
 use BackedEnum;
+use Capell\Admin\Actions\Pages\ResolvePageEditorLockAction;
 use Capell\Admin\Data\Activity\ActivityFieldDiffData;
+use Capell\Admin\Data\Pages\PageEditorLockRequestData;
+use Capell\Admin\Enums\PageEditorLockOperation;
 use Capell\Admin\Enums\RollbackDirection;
 use Capell\Admin\Support\Activity\ActivityChangeDetailsPresenter;
 use Capell\Admin\Support\EventSourcing\EventSourcedRestoreAccess;
@@ -28,6 +31,7 @@ use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\HtmlString;
@@ -84,8 +88,10 @@ final class EventSourcedHistoryRelationManager extends RelationManager
             // Eager-load the actor so the "Changed by" column does not N+1.
             ->modifyQueryUsing(fn ($query) => $query->with('actor'))
             ->columns([
+                // Phones keep the summary, when and the live marker; the rest pushed those off the right edge.
                 TextColumn::make('version')
                     ->label(__('capell-admin::event-sourcing.version'))
+                    ->visibleFrom('md')
                     ->sortable(),
                 TextColumn::make('summary')
                     ->label(__('capell-admin::event-sourcing.summary'))
@@ -96,6 +102,7 @@ final class EventSourcedHistoryRelationManager extends RelationManager
                     ->wrap(),
                 TextColumn::make('actor.name')
                     ->label(__('capell-admin::event-sourcing.changed_by'))
+                    ->visibleFrom('sm')
                     // Null actor = console / unauthenticated save.
                     ->default(fn (PageRevision $record): string => $this->unattributedActorFor($record->versionSource()))
                     ->tooltip(fn (PageRevision $record): ?string => $record->actor === null
@@ -104,6 +111,7 @@ final class EventSourcedHistoryRelationManager extends RelationManager
                 // Edit vs Restore, at a glance — clearer than a bare checkmark.
                 TextColumn::make('type')
                     ->label(__('capell-admin::event-sourcing.type'))
+                    ->visibleFrom('md')
                     ->state(fn (PageRevision $record): string => $this->typeFor($record->versionSource()))
                     ->badge()
                     ->color(fn (PageRevision $record): string => match ($record->versionSource()) {
@@ -130,9 +138,7 @@ final class EventSourcedHistoryRelationManager extends RelationManager
                     ->color('success'),
             ])
             ->defaultSort('version', 'desc')
-            ->emptyStateIcon(Heroicon::OutlinedClock)
             ->emptyStateHeading(__('capell-admin::event-sourcing.empty_heading'))
-            ->emptyStateDescription(__('capell-admin::event-sourcing.empty_description'))
             ->recordActions([
                 $this->compareAction(),
                 $this->rollbackAction($headVersion, $activeContentVersion),
@@ -349,6 +355,41 @@ final class EventSourcedHistoryRelationManager extends RelationManager
         };
     }
 
+    private function isRestoreBlockedByContentLock(Model $page): bool
+    {
+        $user = auth()->user();
+        $lock = ResolvePageEditorLockAction::run(new PageEditorLockRequestData(
+            record: $page,
+            user: $user instanceof Authenticatable ? $user : null,
+            operation: PageEditorLockOperation::Inspect,
+        ));
+
+        if (! $lock->isBlocked()) {
+            return false;
+        }
+
+        Notification::make()
+            ->danger()
+            ->title(__('capell-admin::message.content_lock_active', ['name' => $this->contentLockOwnerName($lock->owner())]))
+            ->body(__('capell-admin::event-sourcing.restore_locked'))
+            ->send();
+
+        return true;
+    }
+
+    private function contentLockOwnerName(?Authenticatable $owner): string
+    {
+        foreach (['name', 'email'] as $attribute) {
+            $value = $owner instanceof Model ? $owner->getAttribute($attribute) : null;
+
+            if (is_string($value) && $value !== '') {
+                return $value;
+            }
+        }
+
+        return (string) __('capell-admin::generic.another_user');
+    }
+
     private function directionFor(PageRevision $record, int $activeContentVersion): RollbackDirection
     {
         return RollbackDirection::forVersions($record->version, $activeContentVersion);
@@ -421,6 +462,12 @@ final class EventSourcedHistoryRelationManager extends RelationManager
                 $page = $this->getOwnerRecord();
 
                 if (! $page instanceof EventSourced) {
+                    return;
+                }
+
+                // Restore writes the page, so it obeys the editor's content lock like Save does:
+                // another editor's unsaved work would otherwise be replaced under them.
+                if ($this->isRestoreBlockedByContentLock($page)) {
                     return;
                 }
 

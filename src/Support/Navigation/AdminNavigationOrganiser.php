@@ -10,10 +10,12 @@ use Capell\Admin\Filament\Pages\AnalyticsDashboard;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\DashboardToolsPage;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
+use Capell\Admin\Filament\Pages\Reports\ReportsPage;
 use Capell\Admin\Filament\Pages\SecurityPage;
 use Capell\Admin\Filament\Pages\SettingsPage;
 use Capell\Admin\Filament\Pages\SiteAdminMetricsPage;
 use Capell\Admin\Filament\Pages\SiteHealthPage;
+use Capell\Admin\Filament\Pages\TranslationBoardPage;
 use Capell\Admin\Filament\Pages\UpgradePage;
 use Capell\Admin\Filament\Resources\Activities\ActivityResource;
 use Capell\Admin\Filament\Resources\BlockTemplates\BlockTemplateResource;
@@ -28,6 +30,7 @@ use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
 use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Support\Filament\PlainLabel;
+use Capell\Core\Support\Permissions\DeveloperTools;
 use Filament\Facades\Filament;
 use Filament\Navigation\NavigationGroup;
 use Filament\Navigation\NavigationItem;
@@ -35,8 +38,8 @@ use Filament\Navigation\NavigationItem;
 /**
  * Builds the sidebar from the fixed NavigationGroupEnum set: the dashboard
  * first and ungrouped, then each group in enum order. Core items keep a fixed
- * order and package items follow alphabetically, so package sort numbers can
- * no longer reshuffle a group.
+ * order (Pages and Media lead Website) and package items follow
+ * alphabetically, so package sort numbers can no longer reshuffle a group.
  */
 final class AdminNavigationOrganiser
 {
@@ -44,8 +47,9 @@ final class AdminNavigationOrganiser
     public const array CORE_ORDER = [
         CapellDashboard::class,
         PageResource::class,
-        RedirectResource::class,
         MediaResource::class,
+        TranslationBoardPage::class,
+        RedirectResource::class,
         LayoutResource::class,
         ThemeResource::class,
         BlockTemplateResource::class,
@@ -60,6 +64,7 @@ final class AdminNavigationOrganiser
         SiteResource::class,
         LanguageResource::class,
         SiteHealthPage::class,
+        ReportsPage::class,
         SecurityPage::class,
         ExtensionsPage::class,
         UpgradePage::class,
@@ -79,10 +84,20 @@ final class AdminNavigationOrganiser
         $grouped = [];
         $entries = [];
         $parentCases = [];
+        $hidden = [];
+        $showDeveloperTools = $this->actorIsDeveloper();
 
         foreach ($groups as $group) {
             foreach (collect($group->getItems()) as $item) {
                 $case = $this->resolver->resolve($item->getGroup() ?? $group->getLabel());
+
+                if ($case instanceof NavigationGroupEnum && $case->isDeveloperOnly() && ! $showDeveloperTools) {
+                    $hidden[$item->getKey()] = true;
+
+                    continue;
+                }
+
+                $case = $case?->sidebarGroup();
                 $entries[] = [$item, $case];
                 if ($item->getParentItem() === null) {
                     $parentCases[$item->getKey()] = $case;
@@ -95,6 +110,10 @@ final class AdminNavigationOrganiser
             // A child with no group of its own follows its parent, so Filament
             // dropping it from a different group cannot hide it.
             $parentKey = $item->getParentItem();
+            if ($parentKey !== null && isset($hidden[$parentKey])) {
+                continue;
+            }
+
             if ($parentKey !== null && $item->getGroup() === null && array_key_exists($parentKey, $parentCases)) {
                 $case = $parentCases[$parentKey];
             }
@@ -121,7 +140,11 @@ final class AdminNavigationOrganiser
         // are only valid alongside item icons when the rail is in use.
         $railIcons = Filament::getCurrentOrDefaultPanel()?->isSidebarCollapsibleOnDesktop() ?? false;
 
-        foreach (NavigationGroupEnum::cases() as $case) {
+        // Developers get a fifth, collapsed group of their own so their tools never
+        // push Settings past its item limit; nobody else is shown it.
+        $sidebar = $showDeveloperTools ? [...NavigationGroupEnum::sidebar(), NavigationGroupEnum::Developer] : NavigationGroupEnum::sidebar();
+
+        foreach ($sidebar as $case) {
             $items = $this->prepare($grouped[$case->value] ?? [], $replaced);
             if ($items === []) {
                 continue;
@@ -134,6 +157,12 @@ final class AdminNavigationOrganiser
         }
 
         return $result;
+    }
+
+    /** Developer tools are for the people who fix the site: the super admin and anyone with "Show developer tools" on. */
+    private function actorIsDeveloper(): bool
+    {
+        return DeveloperTools::shownTo(auth()->user());
     }
 
     /**

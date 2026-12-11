@@ -11,6 +11,7 @@ use Capell\Admin\Contracts\CapellFilamentWidgetContract;
 use Capell\Admin\Data\Dashboard\DashboardPageViewsData;
 use Capell\Admin\Data\Dashboard\DashboardVisitorsData;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
+use Capell\Admin\Filament\Concerns\HasDashboardSkeleton;
 use Capell\Admin\Filament\Concerns\WorkFirst\ChecksWorkFirstWidgetAccess;
 use Capell\Admin\Filament\Concerns\WorkFirst\HasPersonalDashboardSize;
 use Filament\Widgets\Widget;
@@ -21,6 +22,7 @@ final class PageViewsWidget extends Widget implements CapellFilamentWidgetContra
 {
     use ChecksWorkFirstWidgetAccess;
     use HasDashboardDateRange;
+    use HasDashboardSkeleton;
     use HasPersonalDashboardSize;
 
     protected static string $workFirstSettingsKey = 'page_views';
@@ -33,8 +35,7 @@ final class PageViewsWidget extends Widget implements CapellFilamentWidgetContra
         $actor = auth()->user();
         $switches = config('capell-admin.dashboard.work_first.widgets', []);
 
-        return config('capell-admin.dashboard.work_first.enabled', false) === true
-            && (! is_array($switches) || (($switches['page_views'] ?? true) !== false && ($switches[self::class] ?? true) !== false))
+        return (! is_array($switches) || (($switches['page_views'] ?? true) !== false && ($switches[self::class] ?? true) !== false))
             && $actor !== null
             && resolve(CanViewWorkFirstAnalyticsAction::class)->handle($actor);
     }

@@ -11,57 +11,22 @@
     $valueClass = 'ml-auto font-medium text-gray-800 dark:text-gray-200';
 @endphp
 
-{{-- Status (Active / Inactive) — only for Statusable records --}}
-@if ($view->isStatusable())
-    <div class="flex items-center gap-2">
-        @svg(Heroicon::OutlinedBolt->getIconForSize(IconSize::Small), $iconClass, ['aria-hidden' => 'true'])
-        <span class="{{ $labelClass }}">
-            {{ __('capell-admin::publish_panel.status') }}
-        </span>
-        <span class="ml-auto inline-flex items-center gap-2">
-            <span
-                @class([
-                'inline-flex items-center gap-1.5 font-medium',
-                'text-success-600 dark:text-success-400' => $view->isEnabled(),
-                'text-gray-400 dark:text-gray-500' => ! $view->isEnabled(),
-            ])
-            >
-                <span
-                    @class([
-                        'h-1.5 w-1.5 rounded-full',
-                        'bg-success-500' => $view->isEnabled(),
-                        'bg-gray-300 dark:bg-gray-600' => ! $view->isEnabled(),
-                    ])
-                ></span>
-                {{ $view->isEnabled() ? __('capell-admin::publish_panel.status_active') : __('capell-admin::publish_panel.status_inactive') }}
-            </span>
-            @if ($this->canManage())
-                <span class="-my-1">{{ $this->toggleStatusAction }}</span>
-            @endif
-        </span>
-    </div>
-@endif
-
 @if ($view->isPublishable())
-    {{-- Published: a page that was never published is already described by the summary line above --}}
-    @if ($view->publishedAt !== null || $view->isLive() || $view->isExpired())
+    {{-- Last published: only when a real date was recorded. A page that was never published is
+         described by the summary line above, and a live page with no recorded date shows nothing
+         rather than a placeholder. --}}
+    @if ($view->publishedAt !== null)
         <div class="flex items-center gap-2">
             @svg(Heroicon::OutlinedCheckCircle->getIconForSize(IconSize::Small), $iconClass, ['aria-hidden' => 'true'])
             <span class="{{ $labelClass }}">
                 {{ __('capell-admin::publish_panel.published_label') }}
             </span>
-            @if ($view->publishedAt !== null)
-                <span
-                    class="{{ $valueClass }}"
-                    title="{{ $view->publishedAt->translatedFormat($titleFormat) }}"
-                >
-                    {{ $view->publishedAt->translatedFormat($displayFormat) }}
-                </span>
-            @else
-                <span class="ml-auto text-gray-400 dark:text-gray-500">
-                    {{ __('capell-admin::publish_panel.publication_date_unknown') }}
-                </span>
-            @endif
+            <span
+                class="{{ $valueClass }}"
+                title="{{ $view->publishedAt->translatedFormat($titleFormat) }}"
+            >
+                {{ $view->publishedAt->translatedFormat($displayFormat) }}
+            </span>
         </div>
     @endif
 
@@ -95,26 +60,21 @@
         </div>
     @endif
 
-    {{-- Expires (only meaningful while live or scheduled) --}}
-    @if ($view->isLive() || $view->isScheduled())
+    {{-- Unpublishes on: only when a real date is set. Without one, managers schedule it from the
+         footer menu, so the panel never shows a "Never" placeholder row. --}}
+    @if (($view->isLive() || $view->isScheduled()) && $view->hasScheduledUnpublish() && $view->expiresAt !== null)
         <div class="flex items-center gap-2">
             @svg(Heroicon::OutlinedCalendarDays->getIconForSize(IconSize::Small), $iconClass, ['aria-hidden' => 'true'])
             <span class="{{ $labelClass }}">
                 {{ __('capell-admin::publish_panel.expires') }}
             </span>
             <span class="ml-auto inline-flex items-center gap-2">
-                @if ($view->hasScheduledUnpublish() && $view->expiresAt !== null)
-                    <span
-                        class="font-medium text-gray-800 dark:text-gray-200"
-                        title="{{ $view->expiresAt->translatedFormat($titleFormat) }}"
-                    >
-                        {{ $view->expiresAt->translatedFormat($displayFormat) }}
-                    </span>
-                @else
-                    <span class="text-gray-400 dark:text-gray-500">
-                        {{ __('capell-admin::publish_panel.never') }}
-                    </span>
-                @endif
+                <span
+                    class="font-medium text-gray-800 dark:text-gray-200"
+                    title="{{ $view->expiresAt->translatedFormat($titleFormat) }}"
+                >
+                    {{ $view->expiresAt->translatedFormat($displayFormat) }}
+                </span>
                 @if ($this->canManage())
                     <span class="-my-1">{{ $this->setExpiryAction }}</span>
                 @endif

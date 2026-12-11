@@ -8,6 +8,8 @@ use Capell\Admin\Filament\Pages\AnalyticsDashboard;
 use Capell\Admin\Filament\Pages\DashboardToolsPage;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
 use Capell\Admin\Filament\Pages\GuidedSetup;
+use Capell\Admin\Filament\Pages\RecentlyDeletedPage;
+use Capell\Admin\Filament\Pages\Reports\ReportsPage;
 use Capell\Admin\Filament\Pages\SecurityPage;
 use Capell\Admin\Filament\Pages\SettingsPage;
 use Capell\Admin\Filament\Pages\SiteAdminMetricsPage;
@@ -26,7 +28,11 @@ enum PageEnum: string
 
     case GuidedSetup = GuidedSetup::class;
 
+    case RecentlyDeleted = RecentlyDeletedPage::class;
+
     case Security = SecurityPage::class;
+
+    case Reports = ReportsPage::class;
 
     case SiteHealth = SiteHealthPage::class;
 

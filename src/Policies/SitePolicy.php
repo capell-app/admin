@@ -8,6 +8,7 @@ use Capell\Admin\Enums\CapellPermission;
 use Capell\Admin\Policies\Concerns\ResolvesShieldPermission;
 use Capell\Core\Actions\Sites\FindRetainedSiteRecordsAction;
 use Capell\Core\Contracts\Permissions\UserAccess;
+use Capell\Core\Enums\Install\InstallMode;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\PermissionTeamContext;
 use Capell\Core\Support\Permissions\SiteAccess;
@@ -32,22 +33,28 @@ class SitePolicy
 
     public function viewAny(User $user): bool
     {
-        // Global admins see all sites; site-scoped users see only their sites
-        // (filtered at the Eloquent query level in SiteResource::getEloquentQuery)
-        if (resolve(UserAccess::class)->hasPermission($user, self::permission('view_any', self::SUBJECT))) {
+        $access = resolve(UserAccess::class);
+
+        if ($access->isGlobalAdministrator($user)) {
             return true;
         }
 
-        if (resolve(UserAccess::class)->assignedSiteIds($user)->isNotEmpty()) {
-            return true;
-        }
+        // People who run a site see the Sites screen, filtered to their own sites in
+        // SiteResource::getEloquentQuery. Authors and Editors only write pages, so being given
+        // a role on a site does not show it to them.
+        $runsASite = [
+            self::permission('view_any', self::SUBJECT),
+            self::permission('update', self::SUBJECT),
+            CapellPermission::UpdateOwnSite->name(),
+            CapellPermission::ManageSitePermissions->name(),
+        ];
 
-        return resolve(UserAccess::class)->isGlobalAdministrator($user);
+        return array_any($runsASite, fn (string $permission) => $access->hasPermission($user, $permission));
     }
 
     public function view(User $user, Site $site): bool
     {
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
@@ -84,7 +91,7 @@ class SitePolicy
 
     public function update(User $user, Site $site): bool
     {
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
@@ -99,7 +106,7 @@ class SitePolicy
 
     public function delete(User $user, Site $site): bool
     {
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
@@ -113,7 +120,7 @@ class SitePolicy
 
     public function restore(User $user, Site $site): bool
     {
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
@@ -131,7 +138,7 @@ class SitePolicy
             return false;
         }
 
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
@@ -153,16 +160,22 @@ class SitePolicy
     /** Manage which users/roles are assigned to this site (custom permission). */
     public function managePermissions(User $user, Site $site): bool
     {
-        if (config('permission.teams') && ! SiteAccess::forActor($user)->can($site)) {
+        if ($this->sitesAreScoped() && ! SiteAccess::forActor($user)->can($site)) {
             return false;
         }
 
         return $this->hasPermissionOnSite($user, $site, CapellPermission::ManageSitePermissions->name());
     }
 
+    /** Roles are per site with Spatie teams on, and always in an embedded install. */
+    private function sitesAreScoped(): bool
+    {
+        return config('permission.teams') || InstallMode::isEmbedded();
+    }
+
     private function hasPermissionOnSite(User $user, Site $site, string $permission): bool
     {
-        if (! config('permission.teams')) {
+        if (! $this->sitesAreScoped()) {
             return resolve(UserAccess::class)->hasPermission($user, $permission);
         }
 

@@ -46,13 +46,20 @@ return [
     'mail' => [
         'subject' => 'Your sign-in link for :site',
         'intro' => 'Someone asked to sign in to the :site admin with this email address. Use the button below to sign in without your password.',
+        'sent_by' => ':name sent you a link to sign in to the :site admin without your password.',
         'action' => 'Sign in',
         'expiry' => 'This link works once and expires in :minutes minutes. Asking for another link stops this one working.',
         'ignore' => 'If you did not ask for this, you can ignore this email: nobody can sign in without the link.',
     ],
     'command' => [
         'disabled' => 'Admin sign-in links are turned off. Set CAPELL_ADMIN_LOGIN_LINKS_ENABLED=true to use this command.',
-        'not_found' => 'No user has the email address :email. Check the address, or create the user first.',
+        'invalid_email' => ':email is not an email address.',
+        'not_found' => 'No one uses :email. Check the address, or add --create to add them as an administrator with full access.',
+        'confirm_create' => 'No one uses :email. Create it as an administrator with full access?',
+        'not_created' => 'Nothing was created.',
+        'create_failed' => ':email could not be given admin access, so the account was not kept.',
+        'user_created' => 'Created :email as an administrator.',
+        'cannot_create' => 'No one uses :email yet, and this sign-in provider cannot add people. Add them first, then run this again.',
         'created' => 'Sign-in link for :email. It works once and expires in :minutes minutes. Treat it like a password.',
     ],
 ];

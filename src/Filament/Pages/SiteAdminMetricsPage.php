@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Pages;
 
 use BackedEnum;
-use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Capell\Admin\Actions\Metrics\ReadSiteAdminMetricSeriesAction;
 use Capell\Admin\Enums\NavigationGroupEnum;
+use Capell\Admin\Filament\Concerns\HasCapellPageShield;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -15,13 +15,17 @@ use Override;
 
 final class SiteAdminMetricsPage extends Page
 {
-    use HasPageShield;
+    use HasCapellPageShield;
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedChartBarSquare;
 
     protected static string|BackedEnum|null $activeNavigationIcon = Heroicon::ChartBarSquare;
 
     protected static ?string $slug = 'site-admin-metrics';
+
+    // Declared here, not inherited, so registering a plain extension page (which silences Filament's
+    // shared flag to hide itself) cannot take this page out of the sidebar.
+    protected static bool $shouldRegisterNavigation = true;
 
     protected static ?int $navigationSort = 20;
 

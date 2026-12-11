@@ -1,3 +1,6 @@
+// Only for read-only actions (opening history, say): never mark a control that changes the page.
+const CONTENT_LOCK_EXEMPT_SELECTOR = '[data-capell-content-lock-exempt]'
+
 export default function capellContentLockHeartbeat(config) {
     return {
         heartbeatUrl: config.heartbeatUrl ?? '',
@@ -24,6 +27,7 @@ export default function capellContentLockHeartbeat(config) {
         localDraftRestoreLabel: config.localDraftRestoreLabel ?? '',
         localDraftDiscardLabel: config.localDraftDiscardLabel ?? '',
         contentLockReadOnlyMessage: config.contentLockReadOnlyMessage ?? '',
+        contentLockHeldByMessage: config.contentLockHeldByMessage ?? '',
         contentLockPermissionMessage: config.contentLockPermissionMessage ?? '',
         contentLockUnavailableMessage:
             config.contentLockUnavailableMessage ?? '',
@@ -230,6 +234,7 @@ export default function capellContentLockHeartbeat(config) {
 
                     if (response.status === 409) {
                         this.setConflict()
+                        this.showLockHolder(response, requestId)
 
                         return
                     }
@@ -349,6 +354,33 @@ export default function capellContentLockHeartbeat(config) {
             this.setReadOnly(true)
         },
 
+        // Names the editor who now holds the lock, from the heartbeat's 409 reply, so the
+        // banner reads "Sam is editing this page" rather than a generic message.
+        showLockHolder(response, requestId) {
+            if (
+                this.contentLockHeldByMessage === '' ||
+                typeof response?.json !== 'function'
+            )
+                return
+            Promise.resolve()
+                .then(() => response.json())
+                .then((body) => {
+                    if (
+                        requestId !== this.heartbeatRequestId ||
+                        !this.conflict ||
+                        typeof body?.holder !== 'string' ||
+                        body.holder === ''
+                    )
+                        return
+                    this.contentLockReadOnlyMessage =
+                        this.contentLockHeldByMessage.replace(
+                            ':name',
+                            body.holder,
+                        )
+                })
+                .catch(() => {})
+        },
+
         setPermissionBlocked() {
             this.conflict = false
             this.permissionBlocked = true
@@ -394,15 +426,26 @@ export default function capellContentLockHeartbeat(config) {
                 'data-capell-content-lock-read-only',
                 this.readOnly,
             )
-            this.form.toggleAttribute('inert', this.readOnly)
+            this.applyInert()
             this.form.setAttribute('aria-readonly', String(this.readOnly))
-            this.form.setAttribute('aria-disabled', String(this.readOnly))
+            // aria-disabled on the form would also disable its exempt controls for assistive technology.
+            this.form.setAttribute(
+                'aria-disabled',
+                String(
+                    this.readOnly &&
+                        !this.form.querySelector(CONTENT_LOCK_EXEMPT_SELECTOR),
+                ),
+            )
 
             this.form
                 .querySelectorAll(
                     'input, textarea, select, button, [contenteditable="true"], [contenteditable=""]',
                 )
                 .forEach((control) => {
+                    if (control.closest(CONTENT_LOCK_EXEMPT_SELECTOR)) {
+                        return
+                    }
+
                     if (this.readOnly) {
                         if (
                             control.dataset
@@ -458,6 +501,49 @@ export default function capellContentLockHeartbeat(config) {
                 })
         },
 
+        // Read-only mode makes the form inert, except for controls marked
+        // data-capell-content-lock-exempt (read-only actions such as Version
+        // history). Inert is set on every subtree that holds no exempt control,
+        // so an exempt control and its ancestors stay usable.
+        applyInert() {
+            this.form
+                .querySelectorAll('[data-capell-content-lock-inert]')
+                .forEach((element) => {
+                    element.removeAttribute('inert')
+                    delete element.dataset.capellContentLockInert
+                })
+            this.form.removeAttribute('inert')
+
+            if (!this.readOnly) {
+                return
+            }
+
+            if (!this.form.querySelector(CONTENT_LOCK_EXEMPT_SELECTOR)) {
+                this.form.setAttribute('inert', '')
+
+                return
+            }
+
+            const markInert = (parent) => {
+                Array.from(parent.children).forEach((child) => {
+                    if (child.matches(CONTENT_LOCK_EXEMPT_SELECTOR)) {
+                        return
+                    }
+
+                    if (child.querySelector(CONTENT_LOCK_EXEMPT_SELECTOR)) {
+                        markInert(child)
+
+                        return
+                    }
+
+                    child.setAttribute('inert', '')
+                    child.dataset.capellContentLockInert = ''
+                })
+            }
+
+            markInert(this.form)
+        },
+
         requestTakeover() {
             if (
                 !this.canRequestTakeover ||
@@ -496,9 +582,17 @@ export default function capellContentLockHeartbeat(config) {
         },
 
         async withDraftLock(callback) {
+            // Browsers offer Web Locks only on HTTPS and localhost. On a plain
+            // HTTP admin, such as a local .test host, the draft is still kept:
+            // the write runs straight away, as one tab's storage calls never
+            // interleave, and only the cross-tab ordering is lost.
             if (!window.navigator?.locks?.request) {
-                this.localDraftUnavailable = true
-                return false
+                try {
+                    return await callback()
+                } catch {
+                    this.localDraftUnavailable = true
+                    return false
+                }
             }
             try {
                 return await window.navigator.locks.request(
@@ -533,13 +627,22 @@ export default function capellContentLockHeartbeat(config) {
                             version: this.localDraftVersion,
                             data,
                             savedAt: Date.now(),
-                            revision: window.crypto.randomUUID(),
+                            revision: this.draftRevision(),
                         }),
                     )
                 }
                 this.lastDurableDataHash = this.dataHash(data)
                 return true
             })
+        },
+
+        // crypto.randomUUID needs HTTPS or localhost; a plain HTTP admin gets
+        // a revision from the clock and Math.random, which only has to differ
+        // between this tab's own saves.
+        draftRevision() {
+            if (typeof window.crypto?.randomUUID === 'function')
+                return window.crypto.randomUUID()
+            return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
         },
 
         currentDraftKey() {
@@ -823,7 +926,7 @@ export default function capellContentLockHeartbeat(config) {
                 return
 
             try {
-                const revision = window.crypto.randomUUID()
+                const revision = this.draftRevision()
                 const key = `${this.localDraftStorageKey}:emergency:${revision}`
                 if (storage.getItem(key) !== null) {
                     this.localDraftUnavailable = true

@@ -41,6 +41,20 @@ final class SiteAccessQueryAllowList
             // Workspace preferences belong to an authenticatable actor, not site content.
             // Keep the host model's connection and global scopes, and restrict every
             // read/update to that actor's primary key; available() rejects other models.
+            // The shared findings store is keyed by the site ids the calling report or tile already scoped through SiteAccess.
+            'packages/admin/src/Support/Reports/ReportFindingStore.php' => [
+                'replace|' . DB::class . '::table(self::slicesTable())->upsert([[\'slice_key\' => $this->sliceKey($category, $siteId), \'site_id\' => $siteId, \'category\' => $category->value, \'refreshed_at\' => $now]], [\'slice_key\'], [\'refreshed_at\'])',
+                'replace|' . DB::class . '::table(self::table())->where(\'category\', $category->value)->when($siteId === null, fn($query) => $query->whereNull(\'site_id\'), fn($query) => $query->where(\'site_id\', $siteId))->delete()',
+                'replace|' . DB::class . '::table(self::table())->insert($chunk)',
+                'refreshedAt|' . DB::class . '::table(self::slicesTable())->where(\'slice_key\', $this->sliceKey($category, $siteId))->value(\'refreshed_at\')',
+                'oldestRefresh|' . DB::class . '::table(self::slicesTable())->when($siteIds !== null, fn($query) => $query->where(fn($inner) => $inner->whereIn(\'site_id\', $siteIds)->orWhereNull(\'site_id\')))->min(\'refreshed_at\')',
+                'read|' . DB::class . '::table(self::table())',
+            ],
+            // The last-super-admin guard must count super admins across the whole installation:
+            // scoping it to the actor's sites would miss super admins out of their reach.
+            'packages/admin/src/Support/Users/SuperAdminProtection.php' => [
+                'superAdminKeys|$model->newQuery()->whereIn($model->getQualifiedKeyName(), $holders)->pluck($model->getKeyName())->map(fn(mixed $key): string => (string) $key)->values()',
+            ],
             'packages/admin/src/Support/Workspace/AdminWorkspacePreferenceStore.php' => [
                 'dashboardScope|$actor->newQuery()->whereKey($actor->getKey())->value(self::COLUMN)',
                 'dashboardAdvisoryDecision|$actor->newQuery()->whereKey($actor->getKey())->value(self::COLUMN)',
@@ -56,6 +70,11 @@ final class SiteAccessQueryAllowList
             // Existence only, to tell a deleted site from a site the owner may not import into; the
             // permission check then runs in that site's permission scope.
             'packages/admin/src/Actions/Transfers/EnsureImportOwnerAdmittedAction.php' => ['handle|' . Site::class . '::query()->whereKey((int) $siteId)->exists()'],
+            // The Rights credit needed tile and filter narrow a media query the caller has already scoped with
+            // SiteAccess; the translations relation only reads that file's own credit.
+            'packages/admin/src/Filament/Resources/Media/Tables/MediaTable.php' => [
+                'whereMissingCredit|$query->whereDoesntHave(\'translations\', fn(Illuminate\\Database\\Eloquent\\Builder $translations): Illuminate\\Database\\Eloquent\\Builder => $translations->whereNotNull(\'meta->credit\')->where(\'meta->credit\', \'!=\', \'\'))',
+            ],
             'packages/admin/src/Actions/Media/RepairMediaHealthAction.php' => ['deleteUnused|$media->assetRelations()->exists()'],
             // Compensation checks the captured primary key for any surviving owner,
             // including a trashed row or an owner outside the actor's current grants.
@@ -85,6 +104,10 @@ final class SiteAccessQueryAllowList
             // Accounts are installation-wide. This is the one origin of the picker and
             // attach queries; SiteUserVisibility narrows it to the actor's reach.
             'packages/admin/src/Support/Users/SiteUserVisibility.php' => ['root|(new $userModel())->newQuery()'],
+            // Users have no site column. With permission teams on, SiteUserVisibility narrows the names to
+            // people the actor can see in Users; with teams off every role is installation-wide, so the
+            // install's own administrators are the people the error page exists to name.
+            'packages/admin/src/Filament/Pages/AdminProblemPage.php' => ['administratorNames|$user->newQuery()'],
             'packages/admin/src/Filament/Components/Forms/UserSelect.php' => ['setUp|$this->userModel()::query()->whereKey($value)->value(\'name\')', 'userQuery|$this->userModel()::query()->limit(10)'],
             // Role and permission definitions are installation-wide provisioning for
             // the acting guard; they hold no site content.
@@ -92,6 +115,9 @@ final class SiteAccessQueryAllowList
                 'handle|' . DB::class . '::table($table)->where(\'guard_name\', $guard)->pluck(\'package\', \'permission\')->all()',
                 'handle|' . DB::class . '::table($table)->insert([\'package\' => $package, \'permission\' => $permission->key, \'guard_name\' => $guard, \'granted_at\' => now()])',
                 'grant|$roleModel::query()->where(\'name\', $roleName)->where(\'guard_name\', $guard)->first()',
+                'handle|' . DB::class . '::table($table)->where(\'guard_name\', $guard)->pluck(\'granted_at\', \'permission\')->all()',
+                'grantToRolesCreatedSince|$roleModel::query()->where(\'name\', $roleName)->where(\'guard_name\', $guard)->first()',
+                'recordRoleGrant|' . DB::class . '::table($table)->insertOrIgnore([\'permission\' => $permission, \'guard_name\' => $guard, \'role_name\' => $roleName, \'granted_at\' => now()])',
             ],
             'packages/admin/src/Actions/AssignPermissionsToRole.php' => [
                 'grantSuperAdminPermissions|$permissionModel::query()->where(\'guard_name\', $guardName)->whereIn(\'name\', $permissions)->pluck($this->modelKeyName($permissionModel))->all()',
@@ -125,8 +151,14 @@ final class SiteAccessQueryAllowList
             'packages/admin/src/Actions/Auth/IssueAdminLoginLinkAction.php' => ['handle|' . DB::class . '::table(' . AdminLoginLinks::class . '::table())->upsert([[\'user_id\' => $userId, \'token_hash\' => ' . AdminLoginLinks::class . '::hashToken($token), \'password_fingerprint\' => ' . AdminLoginLinks::class . '::passwordFingerprint($user), \'expires_at\' => $expiresAt, \'created_at\' => now()]], [\'user_id\'], [\'token_hash\', \'password_fingerprint\', \'expires_at\', \'created_at\'])'],
             'packages/admin/src/Actions/Auth/RedeemAdminLoginLinkAction.php' => ['handle|' . DB::class . '::table(' . AdminLoginLinks::class . '::table())', 'forget|' . DB::class . '::table(' . AdminLoginLinks::class . '::table())->where(\'user_id\', $userId)->where(\'token_hash\', $tokenHash)->delete()'],
             // Invitation tokens belong to an account, not to a site.
-            'packages/admin/src/Support/Users/InvitationPasswordBroker.php' => ['hasPendingInvitation|' . DB::class . '::table(self::table())->where(\'email\', $user->getEmailForPasswordReset())->exists()', 'revoke|' . DB::class . '::table($table)->where(\'email\', $user->getEmailForPasswordReset())->delete()'],
+            'packages/admin/src/Support/Users/InvitationPasswordBroker.php' => ['hasPendingInvitation|' . DB::class . '::table(self::table())->where(\'email\', $user->getEmailForPasswordReset())->exists()', 'revoke|' . DB::class . '::table($table)->where(\'email\', $user->getEmailForPasswordReset())->delete()', 'pendingEmailsQuery|' . DB::class . '::table($table)->selectRaw(\'lower(email) as email\')'],
             'packages/admin/src/Actions/Users/ResolveAdminLocaleForUserAction.php' => ['handle|$user->newQuery()->whereKey($user->getKey())->value(\'preferred_admin_language_id\')'],
+            // The Person filter names only accounts that caused activity the actor can already see:
+            // the ids come from SiteAccess::current()->query(Activity::class).
+            'packages/admin/src/Filament/Resources/Activities/Tables/ActivitiesTable.php' => ['personOptions|$userModel::query()->whereKey($ids)->orderBy(\'name\')->pluck(\'name\', (new $userModel())->getKeyName())->all()'],
+            // Narrows a page query the Pages list has already scoped to the actor's sites; the
+            // translation check only reads those pages' own translations.
+            'packages/admin/src/Actions/Pages/ScopePagesNeedingAttentionAction.php' => ['handle|$query->orWhereHas(\'translations\', static fn(Illuminate\Contracts\Database\Eloquent\Builder $translation): Illuminate\Contracts\Database\Eloquent\Builder => $translation->where(static fn(Illuminate\Contracts\Database\Eloquent\Builder $meta): Illuminate\Contracts\Database\Eloquent\Builder => $meta->whereNull(\'meta->description\')->orWhere(\'meta->description\', \'\')))'],
             'packages/admin/src/Actions/Users/ResolvePreferredAdminLanguageIdAction.php' => ['handle|$user->newQuery()->whereKey($user->getKey())->value(\'preferred_admin_language_id\')'],
             'packages/marketplace/src/Actions/ResolveMarketplaceInstallAttemptUserAction.php' => ['handle|$user->newQuery()->whereKey($attempt->user_id)->first()'],
             // Language definitions are global metadata, including a host override.
@@ -180,6 +212,9 @@ final class SiteAccessQueryAllowList
             // Metadata synchronisation is bounded by the edited media morph/key;
             // the same helper supports non-interactive media setup.
             'packages/admin/src/Actions/Media/UpdateMediaAction.php' => ['syncLocalizedMetadata|' . Translation::class . '::query()->updateOrCreate([\'language_id\' => $languageId, \'translatable_type\' => $media->getMorphClass(), \'translatable_id\' => $media->getKey()], [\'title\' => $translationData[\'title\'] ?? null, \'meta\' => $meta])'],
+            // Batch upload details write the default-language translation of
+            // media already scoped by scopeMedia and authorised with Gate::allows('update').
+            'packages/admin/src/Actions/Media/ApplyMediaBatchMetadataAction.php' => ['handle|$media->translations()->firstOrNew([\'language_id\' => $languageId])'],
             // Private staged media is deliberately deleted by its exact key
             // inside the replacement transaction, before it has a CMS owner.
             'packages/admin/src/Actions/ReplaceMediaFileAction.php' => [
@@ -282,6 +317,8 @@ final class SiteAccessQueryAllowList
             'packages/admin/src/Support/Users/AccountWideRoles.php' => [
                 // Reads only role names assigned with no site (team) value; this is the account-wide role list, not site content.
                 'namesForUser|' . DB::class . '::table($pivot)->join($roles, $roles . \'.id\', \'=\', $pivot . \'.role_id\')->whereIn($pivot . \'.model_type\', array_values(array_unique([$user::class, $user->getMorphClass()])))->where($pivot . \'.model_id\', $user->getKey())->whereNull($pivot . \'.\' . $team)->pluck($roles . \'.name\')->all()',
+                // Account keys holding a role with no site (team) value; the Users list only uses it to narrow its already site-scoped query.
+                'holdersQuery|' . DB::class . '::connection($model->getConnectionName())->table($pivot)->join($roles, $roles . \'.id\', \'=\', $pivot . \'.role_id\')->whereIn($pivot . \'.model_type\', array_values(array_unique([$model::class, $model->getMorphClass()])))->whereIn($roles . \'.name\', $roleNames)->select($pivot . \'.model_id\')',
             ],
         ];
     }

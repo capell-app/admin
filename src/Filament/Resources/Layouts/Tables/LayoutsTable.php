@@ -21,6 +21,7 @@ use Capell\Admin\Filament\Resources\Layouts\Pages\ListLayouts;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Filament\Resources\Themes\Tables\ThemesTable;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
+use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Site;
@@ -86,9 +87,7 @@ class LayoutsTable implements TableConfigurator
                         });
                     }),
             ])
-            ->emptyStateHeading(__('capell-admin::generic.no_layouts'))
-            ->emptyStateDescription(__('capell-admin::generic.no_layouts_description'))
-            ->emptyStateIcon('heroicon-o-rectangle-group');
+            ->emptyStateHeading(__('capell-admin::generic.no_layouts'));
     }
 
     /** @param Builder<Layout> $query */
@@ -163,7 +162,7 @@ class LayoutsTable implements TableConfigurator
                 Action::make('edit-theme')
                     ->label(__('capell-admin::button.edit_theme'))
                     ->icon('heroicon-o-swatch')
-                    ->authorize(fn (): bool => auth()->user()?->can(ResourceEnum::Theme->permission('update')) === true)
+                    ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Theme->permission('update')))
                     ->schema(fn (Schema $schema): Schema => ThemeResource::form($schema))
                     ->fillForm(fn (Layout $record): array => $record->theme?->attributesToArray() ?? [])
                     ->modalHeading(fn (Layout $record): string => $record->theme->name ?? '')
@@ -272,12 +271,12 @@ class LayoutsTable implements TableConfigurator
             Filter::make('disabled')
                 ->label(__('capell-admin::form.disabled'))
                 ->query(fn (Builder $query): Builder => $query->where('status', false))
-                ->indicateUsing(fn (): string => (string) __('capell-admin::form.disabled')),
+                ->indicator(__('capell-admin::form.disabled')),
             Filter::make('unused')
                 ->label(__('capell-admin::table.unused'))
                 ->visible(self::canFilterUnusedLayouts(...))
                 ->query(fn (Builder $query): Builder => $query->where(self::getUsesCountSelect($query), 0))
-                ->indicateUsing(fn (): string => (string) __('capell-admin::table.unused')),
+                ->indicator(__('capell-admin::table.unused')),
             TrashedFilter::make(),
         ];
     }

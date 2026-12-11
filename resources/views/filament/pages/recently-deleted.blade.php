@@ -1,12 +1,15 @@
 <x-filament-panels::page>
     <div class="space-y-8">
-        <label>
-            {{ __('capell-admin::generic.recently_deleted_search') }}
-            <input
-                type="search"
-                wire:model.live.debounce.300ms="search"
-                class="rounded-lg border-gray-300"
-            />
+        <label class="block max-w-md space-y-2">
+            <span class="text-sm font-medium text-gray-950 dark:text-white">
+                {{ __('capell-admin::generic.recently_deleted_search') }}
+            </span>
+            <x-filament::input.wrapper>
+                <x-filament::input
+                    type="search"
+                    wire:model.live.debounce.300ms="search"
+                />
+            </x-filament::input.wrapper>
         </label>
         @foreach ($groups as $group)
             <div>
@@ -24,10 +27,12 @@
                 </h2>
 
                 @if ($group['url'])
-                    <a
-                        href="{{ $group['url'] }}"
-                        >{{ __('capell-admin::generic.recently_deleted_open_resource', ['resource' => $group['label']]) }}</a
+                    <x-filament::link
+                        :href="$group['url']"
+                        class="mt-2"
                     >
+                        {{ __('capell-admin::generic.recently_deleted_open_resource', ['resource' => $group['label']]) }}
+                    </x-filament::link>
                 @endif
 
                 @if ($group['resource'] === 'page')
@@ -66,18 +71,20 @@
                                         />
                                         {{ __('capell-admin::button.restore') }}
                                     </button>
-                                    <button
-                                        type="button"
-                                        wire:click="forceDeleteRecord('{{ $group['resource'] }}', {{ $item->id }})"
-                                        wire:confirm="{{ __('capell-admin::generic.recently_deleted_force_confirm') }}"
-                                        class="bg-danger-50 text-danger-700 hover:bg-danger-100 dark:bg-danger-500/10 dark:text-danger-300 dark:hover:bg-danger-500/20 inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium"
-                                    >
-                                        <x-filament::icon
-                                            icon="heroicon-m-trash"
-                                            class="h-3.5 w-3.5"
-                                        />
-                                        {{ __('capell-admin::button.delete_permanently') }}
-                                    </button>
+                                    @can('forceDelete', $item)
+                                        <button
+                                            type="button"
+                                            wire:click="forceDeleteRecord('{{ $group['resource'] }}', {{ $item->id }})"
+                                            wire:confirm="{{ __('capell-admin::generic.recently_deleted_force_confirm') }}"
+                                            class="bg-danger-50 text-danger-700 hover:bg-danger-100 dark:bg-danger-500/10 dark:text-danger-300 dark:hover:bg-danger-500/20 inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium"
+                                        >
+                                            <x-filament::icon
+                                                icon="heroicon-m-trash"
+                                                class="h-3.5 w-3.5"
+                                            />
+                                            {{ __('capell-admin::button.delete_permanently') }}
+                                        </button>
+                                    @endcan
                                 </div>
                             </li>
                         @endforeach

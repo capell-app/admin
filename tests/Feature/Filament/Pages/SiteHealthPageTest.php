@@ -7,17 +7,21 @@ use Capell\Admin\Contracts\Diagnostics\SiteHealthReportExtender;
 use Capell\Admin\Data\Diagnostics\DiagnosticCheckData;
 use Capell\Admin\Data\Diagnostics\DiagnosticSectionData;
 use Capell\Admin\Enums\NavigationGroupEnum;
+use Capell\Admin\Filament\Pages\SecurityPage;
 use Capell\Admin\Filament\Pages\SiteHealthPage;
 use Capell\Admin\Filament\Widgets\Extensions\ExtensionHealthFilamentWidget;
 use Capell\Admin\Filament\Widgets\Extensions\ExtensionHealthStatusFilamentWidget;
 use Capell\Admin\Support\Diagnostics\ExtensionHealthSiteHealthWidget;
 use Capell\Admin\Support\SiteScope;
 use Capell\Core\Enums\PackageCapability;
+use Capell\Core\Models\SecurityScanRun;
+use Capell\Core\Models\SecurityWeaknessFinding;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\Core\Support\Manifest\CapellManifestData;
 use Capell\Core\Support\PackageRegistry\CapellPackageRegistry;
 use Capell\Core\Support\Process\ProcessFactoryInterface;
+use Capell\Core\Support\Security\SecurityEvidence;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Panel;
@@ -134,6 +138,84 @@ it('renders site health diagnostics for authorized admins', function (): void {
         ->assertSee(__('capell-admin::generic.site_health_site_helper'))
         ->assertSee(__('capell-admin::generic.site_health_optimizer'))
         ->assertSee(__('capell-admin::generic.site_health_environment'));
+});
+
+it('lists failing checks first with a Fix it link and counts every check', function (): void {
+    grantSiteHealthPageAccess();
+    fakeOptimizerRuntimeProcesses();
+    Site::factory()->createOne();
+
+    $counts = fn (): array => collect(Livewire::test(SiteHealthPage::class)->instance()->summary())->pluck('value', 'label')->all();
+    $before = $counts();
+
+    app()->bind('tests.site-health-fix-extender', fn (): SiteHealthReportExtender => new class implements SiteHealthReportExtender
+    {
+        /** @return list<DiagnosticSectionData> */
+        public function sections(): array
+        {
+            return [new DiagnosticSectionData('Mail', [
+                new DiagnosticCheckData(status: 'green', label: 'Mail transport', detail: 'Mail is sending'),
+                new DiagnosticCheckData(status: 'amber', label: 'Mail from address', detail: 'Uses the default sender'),
+                new DiagnosticCheckData(status: 'red', label: 'Mail queue', detail: 'Mail jobs are failing', remediation: 'Restart the queue worker', fixUrl: 'https://example.test/admin/settings'),
+            ])];
+        }
+    });
+    app()->tag('tests.site-health-fix-extender', SiteHealthReportExtender::TAG);
+
+    Livewire::test(SiteHealthPage::class)
+        ->assertSuccessful()
+        ->assertSeeInOrder(['Mail queue', 'Mail from address'])
+        ->assertSee('Fix it')
+        ->assertSee('https://example.test/admin/settings')
+        ->assertSee('Mail transport');
+
+    $failing = __('capell-admin::list_kit.health.failing');
+    $warnings = __('capell-admin::list_kit.health.warnings');
+    $passing = __('capell-admin::list_kit.health.passing');
+    $after = $counts();
+
+    expect($after[$failing])->toBe($before[$failing] + 1)
+        ->and($after[$warnings])->toBe($before[$warnings] + 1)
+        ->and($after[$passing])->toBe($before[$passing] + 1);
+});
+
+it('shows only a quiet security link on a site with no open security findings', function (): void {
+    grantSiteHealthPageAccess();
+    fakeOptimizerRuntimeProcesses();
+    Site::factory()->createOne();
+
+    Livewire::test(SiteHealthPage::class)
+        ->assertSuccessful()
+        ->assertDontSee(__('capell-admin::security.open_security'))
+        ->assertSee(__('capell-admin::security.health_quiet_link'))
+        ->assertSee(SecurityPage::getUrl());
+});
+
+it('links to the security findings only for people who can open them', function (): void {
+    Permission::create(['name' => 'View:SiteHealthPage', 'guard_name' => 'web']);
+    test()->actingAsUser();
+    test()->authenticatedUser()->givePermissionTo('View:SiteHealthPage');
+    fakeOptimizerRuntimeProcesses();
+    Site::factory()->createOne();
+    $scan = SecurityScanRun::query()->create(['id' => 'health-scan', 'started_at' => now(), 'finished_at' => now(), 'findings_count' => 1, 'source' => 'system:console']);
+    SecurityWeaknessFinding::query()->create([
+        'weakness_id' => 'test.weakness', 'fingerprint' => hash('sha256', 'health'), 'source' => 'builtin', 'severity' => 'low',
+        'status' => 'open', 'title' => 'Test weakness', 'summary' => 'Review this', 'remediable' => false,
+        'first_detected_at' => now(), 'last_detected_at' => now(), 'last_detected_scan_id' => $scan->id,
+        'evidence' => [], 'evidence_hash' => SecurityEvidence::hash([]),
+    ]);
+
+    Livewire::test(SiteHealthPage::class)
+        ->assertDontSee(__('capell-admin::security.open_security'))
+        ->assertDontSee(__('capell-admin::security.health_quiet_link'));
+
+    Permission::create(['name' => 'View:SecurityPage', 'guard_name' => 'web']);
+    test()->authenticatedUser()->givePermissionTo('View:SecurityPage');
+
+    Livewire::test(SiteHealthPage::class)
+        ->assertSee(trans_choice('capell-admin::security.health_attention', 1, ['count' => 1]))
+        ->assertSee(__('capell-admin::security.open_security'))
+        ->assertSee(SecurityPage::getUrl());
 });
 
 it('shows setup guidance when no sites are available for health checks', function (): void {

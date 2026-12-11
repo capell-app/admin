@@ -7,9 +7,9 @@ use Capell\Admin\Actions\Users\GrantUserSiteAccessAction;
 use Capell\Admin\Actions\Users\InviteUserAction;
 use Capell\Admin\Data\SitePermissions\SyncSitePermissionsData;
 use Capell\Admin\Enums\RolePreset;
-use Capell\Admin\Filament\Resources\Users\Pages\CreateUser;
 use Capell\Admin\Filament\Resources\Users\Pages\EditUser;
 use Capell\Admin\Filament\Resources\Users\Pages\ListUsers;
+use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Tests\Fixtures\Models\RealSiteScopedAdminResourceUser;
 use Capell\Core\Models\Site;
 use Capell\Tests\Fixtures\Models\User;
@@ -49,38 +49,23 @@ function siteRoleRows(User $user, Site $site): array
         ->all();
 }
 
-it('names each role in plain words and says what it allows, on the create form', function (): void {
+it('adds people only by inviting them, so nobody sets a password for someone else', function (): void {
     test()->actingAsAdmin();
-    Role::findOrCreate('workspace_reviewer');
 
-    Livewire::test(CreateUser::class)
-        ->assertSee('Workspace reviewer')
-        ->assertSee(__('capell-admin::roles.workspace_reviewer.description'))
-        ->assertDontSee('workspace_reviewer')
-        ->assertSee(__('capell-admin::generic.user_password_info_create'))
-        ->assertDontSee('Leave blank');
+    Livewire::test(ListUsers::class)
+        ->assertActionVisible('inviteUser')
+        ->assertActionDoesNotExist('create');
+
+    expect(UserResource::hasPage('create'))->toBeFalse();
 });
 
-it('gives site access while creating the user', function (): void {
+it('shows one line per role in the invite box, with the lists behind See what they can do', function (): void {
     test()->actingAsAdmin();
-    $site = Site::factory()->createOne();
-    $editor = Role::findOrCreate('editor');
 
-    Livewire::test(CreateUser::class)
-        ->fillForm([
-            'name' => 'Site Editor',
-            'email' => 'site-editor@example.com',
-            'password' => 'password123',
-            'password_confirmation' => 'password123',
-            'roles' => [],
-            'site_access' => [['site_id' => $site->getKey(), 'role_ids' => [$editor->getKey()]]],
-        ])
-        ->call('create')
-        ->assertHasNoFormErrors();
-
-    $created = User::query()->where('email', 'site-editor@example.com')->firstOrFail();
-
-    expect(siteRoleRows($created, $site))->toBe([$editor->getKey()]);
+    Livewire::test(ListUsers::class)
+        ->mountAction('inviteUser')
+        ->assertMountedActionModalSee(__('capell-admin::invitations.form.see_what_they_can_do'))
+        ->assertMountedActionModalSee('<details', escape: false);
 });
 
 it('gives site access from the user page and keeps what the site already granted', function (): void {
@@ -162,13 +147,13 @@ it('limits an invited person to the chosen sites instead of giving an account-wi
         ->callAction('inviteUser', [
             'name' => 'Site Client',
             'email' => 'site-client@example.test',
-            'preset' => RolePreset::ClientEditor->value,
+            'preset' => RolePreset::Editor->value,
             'site_ids' => [$site->getKey()],
         ])
         ->assertHasNoActionErrors();
 
     $invitee = User::query()->where('email', 'site-client@example.test')->firstOrFail();
-    $role = InviteUserAction::roleFor(RolePreset::ClientEditor);
+    $role = InviteUserAction::roleFor(RolePreset::Editor);
 
     expect(siteRoleRows($invitee, $site))->toBe([(int) $role->getKey()])
         ->and(siteRoleRows($invitee, $other))->toBe([])
@@ -182,11 +167,11 @@ it('still gives an invited person the role on every site when no sites are chose
     Livewire::test(ListUsers::class)->callAction('inviteUser', [
         'name' => 'Everywhere Client',
         'email' => 'everywhere@example.test',
-        'preset' => RolePreset::ClientEditor->value,
+        'preset' => RolePreset::Editor->value,
     ])->assertHasNoActionErrors();
 
     $invitee = User::query()->where('email', 'everywhere@example.test')->firstOrFail();
-    $role = InviteUserAction::roleFor(RolePreset::ClientEditor);
+    $role = InviteUserAction::roleFor(RolePreset::Editor);
 
     expect(DB::table('model_has_roles')->where('model_id', $invitee->getKey())->where('role_id', $role->getKey())->whereNull('team_id')->exists())->toBeTrue();
 });

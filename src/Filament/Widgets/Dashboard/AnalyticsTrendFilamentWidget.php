@@ -9,6 +9,7 @@ use Capell\Admin\Enums\DashboardMetricEnum;
 use Capell\Admin\Filament\Concerns\GatedByRoleAndSettings;
 use Capell\Admin\Filament\Concerns\HasAnalyticsDashboardPeriod;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
+use Capell\Admin\Filament\Concerns\HasDashboardSkeleton;
 use Capell\Admin\Support\Dashboard\AdminDashboardDataRequestCache;
 use Filament\Forms\Components\ToggleButtons;
 use Filament\Schemas\Schema;
@@ -22,10 +23,11 @@ final class AnalyticsTrendFilamentWidget extends ChartWidget implements CapellFi
     use GatedByRoleAndSettings;
     use HasAnalyticsDashboardPeriod;
     use HasDashboardDateRange;
+    use HasDashboardSkeleton;
     use HasFiltersSchema;
 
     /** @var list<string> */
-    protected static array $rolesConfigKeys = ['admin', 'super_admin'];
+    protected static array $rolesConfigKeys = ['administrator', 'super_admin'];
 
     protected static string $settingsKey = 'analytics_trend';
 

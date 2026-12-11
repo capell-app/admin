@@ -20,6 +20,7 @@ use Capell\Admin\Filament\Pages\Extensions\Tables\Actions\UninstallExtensionActi
 use Capell\Admin\Filament\Pages\Extensions\Tables\Actions\UpdateExtensionHelpAction;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
 use Capell\Admin\Support\AdminZoneRegistry;
+use Capell\Admin\Support\Extensions\ExtensionProductGroupLabel;
 use Capell\Admin\Support\Extensions\ExtensionsPageActionRegistry;
 use Capell\Core\Contracts\SettingsContract;
 use Capell\Core\Support\Settings\SettingsSchemaRegistry;
@@ -76,14 +77,15 @@ class ExtensionsTable implements TableConfigurator
             ])
             ->filtersFormWidth(Width::FourExtraLarge)
             ->deferFilters(false)
-            ->emptyStateHeading(__('capell-admin::generic.no_extensions_available_heading'))
-            ->emptyStateDescription(__('capell-admin::generic.no_extensions_available_description'))
-            ->emptyStateIcon(Heroicon::OutlinedPuzzlePiece)
+            // An empty Update available list is good news, not a missing extension.
+            ->emptyStateHeading(fn (ExtensionTableDataSource $livewire): string => self::activeTab($livewire) === 'updates'
+                ? __('capell-admin::generic.extensions_up_to_date_heading')
+                : __('capell-admin::generic.no_extensions_available_heading'))
             ->emptyStateActions(resolve(ExtensionsPageActionRegistry::class)->tableActions(resolve(ExtensionsPage::class)))
             ->selectable(false)
             ->columnManager(false)
-            ->defaultPaginationPageOption(25)
-            ->paginationPageOptions([25, 50, 100, 'all'])
+            ->defaultPaginationPageOption(24)
+            ->paginationPageOptions([24, 48, 96, 'all'])
             ->recordActions(resolve(AdminZoneRegistry::class)->resolve(
                 AdminZone::ExtensionsDashboardTableRecordActions,
                 AdminZoneContextData::extensionsTable($livewire, AdminZone::ExtensionsDashboardTableRecordActions),
@@ -300,7 +302,7 @@ class ExtensionsTable implements TableConfigurator
                 ? __('capell-admin::filter.search') . ': ' . trim($data['search'])
                 : null,
             'tag' => is_string($data['tag'] ?? null) && $data['tag'] !== ''
-                ? __('capell-admin::filter.product_group') . ': ' . $data['tag']
+                ? __('capell-admin::filter.product_group') . ': ' . ExtensionProductGroupLabel::for($data['tag'])
                 : null,
             'price' => self::filterIndicator(__('capell-admin::filter.price'), self::priceOptions(), $data['price'] ?? null),
             'health' => self::filterIndicator(__('capell-admin::filter.health'), self::healthOptions(), $data['health'] ?? null),
@@ -351,7 +353,7 @@ class ExtensionsTable implements TableConfigurator
         $groups = $livewire->getProductGroups();
 
         return collect($groups)
-            ->mapWithKeys(fn (string $group): array => [$group => $group])
+            ->mapWithKeys(fn (string $group): array => [$group => ExtensionProductGroupLabel::for($group) ?? $group])
             ->all();
     }
 

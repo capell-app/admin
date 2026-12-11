@@ -14,6 +14,7 @@ use Capell\Admin\Filament\Widgets\Dashboard\WorkFirst\PersonalDraftsWidget;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
+use Capell\Core\Models\Translation;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -36,7 +37,6 @@ it('shows only the actors own draft pages in the selected site regardless of ana
         $page->forceFill(['created_by' => $actor->getAuthIdentifier()])->saveQuietly();
     }
 
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     $widget = new PersonalDraftsWidget;
     $widget->pageFilters = ['site_id' => $site->id, 'date_range' => 'today'];
 
@@ -46,7 +46,6 @@ it('shows only the actors own draft pages in the selected site regardless of ana
 
 it('does not fetch personal drafts when the widget is disabled', function (): void {
     test()->actingAsAdmin();
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     config()->set('capell-admin.dashboard.work_first.widgets', ['your_work' => false]);
 
     expect(PersonalDraftsWidget::canView())->toBeFalse()
@@ -78,7 +77,6 @@ it('passes scope to assigned work and does not resolve it when disabled', functi
         }
     };
     app()->instance(DashboardWorkDataProvider::class, $provider);
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     config()->set('capell-admin.dashboard.work_first.widgets', ['your_work' => false]);
 
     $widget = new PersonalDraftsWidget;
@@ -107,6 +105,9 @@ it('opens the owned drafts queue with matching site and language filters', funct
     $otherLanguage = Language::factory()->createOne();
     $site = Site::factory()->createOne();
     $otherSite = Site::factory()->createOne();
+    // The language filter only shows once a site has a second language.
+    Translation::factory()->translatable($site)->language($language)->createOne();
+    Translation::factory()->translatable($site)->language($otherLanguage)->createOne();
     $own = Page::factory()->recycle($site)->withTranslations($language)->createOne(['visible_from' => PublishSentinel::draftValue()]);
     $otherLang = Page::factory()->recycle($site)->withTranslations($otherLanguage)->createOne(['visible_from' => PublishSentinel::draftValue()]);
     $otherSitePage = Page::factory()->recycle($otherSite)->withTranslations($language)->createOne(['visible_from' => PublishSentinel::draftValue()]);
@@ -145,7 +146,6 @@ it('clears the remembered site filter when opening all sites own drafts', functi
 
 it('stops an already mounted personal work provider when its class switch is disabled', function (): void {
     $this->actingAsAdmin();
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     $provider = new class implements DashboardWorkDataProvider
     {
         public int $calls = 0;
@@ -168,9 +168,8 @@ it('stops an already mounted personal work provider when its class switch is dis
     expect($provider->calls)->toBe($before)->and(PersonalDraftsWidget::canView())->toBeFalse();
 });
 
-it('leads the standard dashboard with the actors own work, not only analytics', function (): void {
+it('registers the actors own work in the setup region, not only analytics', function (): void {
     test()->actingAsAdmin();
-    config()->set('capell-admin.dashboard.work_first.enabled', false);
 
     expect(PersonalDraftsWidget::canView())->toBeTrue()
         ->and(CapellAdmin::getDashboardFilamentWidgetsByRegion(DashboardEnum::Main, DashboardRegionEnum::Setup))

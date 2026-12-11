@@ -25,9 +25,13 @@ use Capell\Admin\Data\UserMenu\UserMenuItemData;
 use Capell\Admin\Enums\AdminSurfaceContributionType;
 use Capell\Admin\Enums\DashboardEnum;
 use Capell\Admin\Enums\DashboardRegionEnum;
+use Capell\Admin\Enums\DashboardWidgetSectionEnum;
 use Capell\Admin\Enums\FilamentWidgetEnum;
+use Capell\Admin\Enums\ReportHomeEnum;
+use Capell\Admin\Filament\Pages\AbstractExtensionPage;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
+use Capell\Admin\Filament\Pages\Reports\AbstractReportPage;
 use Capell\Admin\Providers\AdminServiceProvider;
 use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Support\Activity\ActivityResourceLinkRegistry;
@@ -299,6 +303,7 @@ class CapellAdminManager
         ?string $settingsKey = null,
         null|string|Closure $settingsLabel = null,
         null|string|Closure $settingsDescription = null,
+        ?DashboardWidgetSectionEnum $section = null,
     ): void {
         $this->overviewStatRegistry->register(new CapellOverviewStatDefinitionData(
             key: $key,
@@ -313,6 +318,7 @@ class CapellAdminManager
             settingsKey: $settingsKey,
             settingsLabel: $settingsLabel,
             settingsDescription: $settingsDescription,
+            section: $section,
         ));
         $this->adminReceipt(
             ExtensionContributionType::OverviewStat,
@@ -330,7 +336,7 @@ class CapellAdminManager
     }
 
     /**
-     * @return list<array{key: string, label: string, group: string, description?: string|null}>
+     * @return list<array{key: string, label: string, group: string, description?: string|null, section?: DashboardWidgetSectionEnum}>
      */
     public function getOverviewStatSettings(): array
     {
@@ -445,6 +451,26 @@ class CapellAdminManager
         $this->prepareAdminRuntime();
 
         return $this->reportRegistry->all();
+    }
+
+    /**
+     * The reports reached from one place (the Pages list, the health screen or Grow)
+     * that the signed-in person may open, in navigation order.
+     *
+     * @return list<ReportDefinitionData>
+     */
+    public function getReportsForHome(ReportHomeEnum $home): array
+    {
+        $reports = array_filter(
+            $this->getReports(),
+            static fn (ReportDefinitionData $report): bool => $report->home === $home
+                && is_subclass_of($report->pageClass, AbstractReportPage::class)
+                && $report->pageClass::isListedForCurrentUser(),
+        );
+
+        usort($reports, static fn (ReportDefinitionData $a, ReportDefinitionData $b): int => [$a->navigationSort, $a->resolvedLabel()] <=> [$b->navigationSort, $b->resolvedLabel()]);
+
+        return $reports;
     }
 
     /** @return list<class-string> */
@@ -656,8 +682,12 @@ class CapellAdminManager
     private function suppressExtensionPageNativeNavigation(string $page): void
     {
         // A cluster is the parent of its resources' navigation. Silencing it, when it does not
-        // redeclare the flag, would also silence the shared flag of every other page.
+        // redeclare the flag, would also silence the shared flag of every other page. An
+        // AbstractExtensionPage already hides itself through shouldRegisterNavigation() and
+        // inherits Filament's flag, so writing it would take Reports and every other page that
+        // shares the flag out of the sidebar.
         if ($page === ExtensionsPage::class
+            || is_subclass_of($page, AbstractExtensionPage::class)
             || is_subclass_of($page, Cluster::class)
             || is_subclass_of($page, SiteHealthSubpage::class)
             || isset($this->suppressedExtensionPageNavigation[$page])) {

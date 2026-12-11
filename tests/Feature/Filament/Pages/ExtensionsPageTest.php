@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Capell\Admin\Actions\Extensions\PrepareInstalledExtensionReloadAction;
 use Capell\Admin\Actions\Extensions\ResolveExtensionAdminLinksAction;
 use Capell\Admin\Actions\Extensions\RunPendingMigrationsAction;
+use Capell\Admin\Actions\ListExtensionManagementEntriesAction;
 use Capell\Admin\Contracts\Extenders\ExtensionsPageExtender;
 use Capell\Admin\Contracts\Extensions\ExtensionCatalogueMetadataProvider;
 use Capell\Admin\Contracts\Extensions\ExtensionRemovalCoordinator;
@@ -17,7 +18,11 @@ use Capell\Admin\Facades\CapellAdmin;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\Extensions\Tables\Actions\FixMissingTablesAction;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
+use Capell\Admin\Filament\Pages\Reports\ReportsPage;
+use Capell\Admin\Filament\Pages\SecurityPage;
 use Capell\Admin\Filament\Pages\SettingsPage;
+use Capell\Admin\Filament\Pages\SiteAdminMetricsPage;
+use Capell\Admin\Filament\Pages\TranslationBoardPage;
 use Capell\Admin\Filament\Pages\UpgradePage;
 use Capell\Admin\Filament\Resources\Roles\RoleResource;
 use Capell\Admin\Filament\Widgets\Extensions\ExtensionActionsFilamentWidget;
@@ -294,17 +299,21 @@ it('keeps the Extensions sidebar item free of a count badge even when an extensi
     expect(ExtensionsPage::getNavigationBadge())->toBeNull()
         ->and(ExtensionsPage::getNavigationBadgeColor())->toBeNull();
 
-    // The page itself still flags the problem, through the two action cards.
-    $stats = domXPath(Livewire::test(ExtensionStatsOverviewFilamentWidget::class)->assertSuccessful()->html());
+    // The page itself still flags the problem: Needs attention and Update available are the only counts.
+    $stats = domXPath(Livewire::test(ExtensionStatsOverviewFilamentWidget::class)
+        ->assertSuccessful()
+        ->assertSee(__('capell-admin::generic.extension_operations_tab_needs_attention'))
+        ->html());
 
-    expect($stats->query('//*[contains(concat(" ", normalize-space(@class), " "), " capell-extension-stat ")]'))->toHaveCount(2);
+    expect($stats->query('//*[contains(concat(" ", normalize-space(@class), " "), " capell-extension-stat ")]'))->toHaveCount(2)
+        ->and(trim(domElement($stats, '//*[@data-extension-tile="updates"]')->textContent))->toContain('1');
 
-    // One card per row on phones, both side by side from medium screens.
+    // Two tiles a row on phones, side by side from medium screens.
     $grid = domElement($stats, '//*[contains(concat(" ", normalize-space(@class), " "), " fi-section-content " )]');
     preg_match_all('/(--cols-[a-z]+)\s*:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/', domAttribute($grid, 'style'), $matches, PREG_SET_ORDER);
 
     expect(collect($matches)->mapWithKeys(fn (array $match): array => [$match[1] => (int) $match[2]])->all())
-        ->toMatchArray(['--cols-default' => 1, '--cols-md' => 2]);
+        ->toMatchArray(['--cols-default' => 2, '--cols-md' => 2]);
 });
 
 it('hides the extension health widget when there are no critical or warning alerts', function (): void {
@@ -432,18 +441,66 @@ it('preserves a disabled extension statistics widget when rendering the dashboar
     $settings->enabled_widgets = array_replace($settings->enabled_widgets, ['extensions.stats' => false]);
     $settings->save();
 
-    $editor = Livewire::test(ExtensionsPage::class)->assertSuccessful();
+    $editor = Livewire::test(ExtensionsPage::class)
+        ->assertSuccessful()
+        ->assertSee(__('capell-admin::generic.extensions_tab_installed'))
+        ->assertSee(__('capell-admin::generic.extensions_tab_uninstalled'));
     $widgetName = Livewire::new(ExtensionStatsOverviewFilamentWidget::class)->getName();
 
     expect(domElements(domXPath($editor->html()), '//*[@*[name()="wire:name"] = "' . $widgetName . '"]'))->toBe([])
         ->and(AdminSettings::instance()->refresh()->enabled_widgets)->toHaveKey('extensions.stats', false);
 });
 
-it('shows no extension stat cards when nothing needs the owner to act', function (): void {
+it('says everything is up to date when the Update available list is empty', function (): void {
     grantExtensionsPageAccess();
-    $page = domXPath(Livewire::test(ExtensionStatsOverviewFilamentWidget::class)->assertSuccessful()->html());
+    bindFakeAction(ListExtensionManagementEntriesAction::class, []);
+
+    $emptyHeading = fn (string $tab): string => trim(domElement(
+        domXPath(Livewire::withQueryParams(['tab' => $tab])->test(ExtensionsPage::class)->assertSuccessful()->html()),
+        '//*[contains(concat(" ", normalize-space(@class), " "), " fi-ta-empty-state-heading ")]',
+    )->textContent);
+
+    expect($emptyHeading('updates'))->toBe(__('capell-admin::generic.extensions_up_to_date_heading'))
+        ->and($emptyHeading('installed'))->toBe(__('capell-admin::generic.no_extensions_available_heading'));
+});
+
+it('shows the update count the Extensions page passes in without listing the extensions again', function (): void {
+    grantExtensionsPageAccess();
+    $listing = bindFakeAction(ListExtensionManagementEntriesAction::class, []);
+
+    $tiles = domXPath(Livewire::test(ExtensionStatsOverviewFilamentWidget::class, [
+        'activeTab' => 'updates',
+        'tileCounts' => ['installed' => 7, 'uninstalled' => 5, 'updates' => 3],
+    ])->assertSuccessful()->html());
+
+    expect(trim(domElement($tiles, '//*[@data-extension-tile="updates"]')->textContent))->toContain('3')
+        ->and($tiles->query('//*[@data-extension-tile="installed"] | //*[@data-extension-tile="uninstalled"]'))->toHaveCount(0)
+        ->and(domAttribute(domElement($tiles, '//*[@data-extension-tile="updates"]'), 'aria-current'))->toBe('true')
+        ->and($listing->called)->toBeFalse();
+});
+
+it('shows no counts at all when nothing needs the owner to act', function (): void {
+    grantExtensionsPageAccess();
+    bindFakeAction(ListExtensionManagementEntriesAction::class, []);
+
+    $page = domXPath(Livewire::test(ExtensionStatsOverviewFilamentWidget::class)
+        ->assertSuccessful()
+        ->assertDontSee(__('capell-admin::generic.extension_operations_tab_needs_attention'))
+        ->html());
 
     expect($page->query('//*[contains(concat(" ", normalize-space(@class), " "), " capell-extension-stat ")]'))->toHaveCount(0);
+});
+
+it('lists the extensions plainly, opening on the ones you added', function (): void {
+    grantExtensionsPageAccess();
+
+    $page = Livewire::test(ExtensionsPage::class)->instance();
+    $table = $page->getTable();
+
+    expect($table->getContentGrid())->toBeNull()
+        ->and($page->activeExtensionTab())->toBe('installed')
+        ->and(array_keys($page->getTabs()))->not->toContain('all')
+        ->and($table->getPaginationPageOptions())->toBe([24, 48, 96, 'all']);
 });
 
 it('does not poll extension stats while the extensions page is idle', function (): void {
@@ -652,14 +709,13 @@ it('searches extension management entries by label and package name', function (
         ]);
 });
 
-it('hides installer and marketplace packages from the local extensions list', function (): void {
+it('hides the marketplace package from the local extensions list', function (): void {
     grantExtensionsPageAccess();
 
-    Permission::create(['name' => 'View:SettingsPage', 'guard_name' => 'web']);
     Permission::create(['name' => 'View:UpgradePage', 'guard_name' => 'web']);
-    test()->authenticatedUser()->givePermissionTo('View:SettingsPage', 'View:UpgradePage');
+    test()->authenticatedUser()->givePermissionTo('View:UpgradePage');
 
-    foreach (['installer', 'marketplace'] as $packageDirectory) {
+    foreach (['marketplace'] as $packageDirectory) {
         $manifest = json_decode(
             (string) file_get_contents(__DIR__ . '/../../../../../' . $packageDirectory . '/capell.json'),
             true,
@@ -672,18 +728,16 @@ it('hides installer and marketplace packages from the local extensions list', fu
         CapellCore::forcePackageInstalled((string) $manifest['name']);
     }
 
-    CapellAdmin::registerExtensionPage('capell-app/installer', SettingsPage::class);
     CapellAdmin::registerExtensionPage('capell-app/marketplace', UpgradePage::class);
 
     Livewire::test(InstalledExtensionsFilamentWidget::class)
         ->assertSuccessful()
         ->assertCanNotSeeTableRecords([
-            'capell-app/installer',
             'capell-app/marketplace',
         ]);
 });
 
-it('filters extensions with All, Installed and Not installed tabs, showing all by default', function (): void {
+it('filters extensions from the Installed, Available and Update available tiles, whose counts match the list', function (): void {
     grantExtensionsPageAccess();
 
     Permission::create(['name' => 'View:SettingsPage', 'guard_name' => 'web']);
@@ -717,18 +771,32 @@ it('filters extensions with All, Installed and Not installed tabs, showing all b
     );
     CapellAdmin::registerExtensionPage('vendor/uninstalled-extension', UpgradePage::class);
 
+    $updateManifest = CapellManifestData::fromArray(capellManifestV3Array(
+        name: 'vendor/update-extension',
+        surfaces: ['admin'],
+        overrides: ['version' => '1.0.0'],
+    ));
+    $registry = resolve(CapellPackageRegistry::class);
+    $registry->fill([...$registry->all(), $updateManifest->name => $updateManifest]);
+    CapellCore::registerManifestPackage($updateManifest);
+    CapellExtension::query()->create([
+        'composer_name' => 'vendor/update-extension',
+        'name' => 'Update Extension',
+        'version' => '1.0.0',
+        'status' => ExtensionStatusEnum::Enabled,
+        'installed_at' => now(),
+        'metadata' => ['latest_version' => '1.1.0'],
+    ]);
+    CapellAdmin::registerExtensionPage('vendor/update-extension', SettingsPage::class);
+
     $page = resolve(ExtensionsPage::class);
+    $listed = fn (string $status): array => collect($page->getExtensionsData(filters: ['installedStatus' => $status]))->pluck('packageName')->all();
 
-    expect(collect($page->getExtensionsData())->pluck('packageName')->all())
-        ->toContain('vendor/enabled-extension', 'vendor/disabled-extension', 'vendor/uninstalled-extension');
-
-    expect(collect($page->getExtensionsData(filters: ['installedStatus' => 'installed']))->pluck('packageName')->all())
-        ->toContain('vendor/enabled-extension', 'vendor/disabled-extension')
-        ->not->toContain('vendor/uninstalled-extension');
-
-    expect(collect($page->getExtensionsData(filters: ['installedStatus' => 'uninstalled']))->pluck('packageName')->all())
-        ->toContain('vendor/uninstalled-extension')
-        ->not->toContain('vendor/enabled-extension')->not->toContain('vendor/disabled-extension');
+    expect($listed('all'))
+        ->toContain('vendor/enabled-extension', 'vendor/disabled-extension', 'vendor/uninstalled-extension', 'vendor/update-extension')
+        ->and($listed('installed'))->toContain('vendor/enabled-extension', 'vendor/disabled-extension', 'vendor/update-extension')->not->toContain('vendor/uninstalled-extension')
+        ->and($listed('uninstalled'))->toContain('vendor/uninstalled-extension')->not->toContain('vendor/enabled-extension')->not->toContain('vendor/disabled-extension')
+        ->and($listed('updates'))->toBe(['vendor/update-extension']);
 
     $page->extensionTablePinnedPackageName = 'vendor/uninstalled-extension';
     $page->extensionTablePinnedIndex = 0;
@@ -736,27 +804,25 @@ it('filters extensions with All, Installed and Not installed tabs, showing all b
     expect(collect($page->getExtensionsData())->pluck('packageName')->first())
         ->toBe('vendor/uninstalled-extension');
 
-    Livewire::test(ExtensionsPage::class)
-        ->assertSee(__('capell-admin::generic.extensions_tab_all'))
-        ->assertSee(__('capell-admin::generic.extensions_tab_installed'))
-        ->assertSee(__('capell-admin::generic.extensions_tab_uninstalled'))
-        ->assertCanSeeTableRecords(['vendor/enabled-extension', 'vendor/uninstalled-extension'])
+    $tiles = domXPath(Livewire::withQueryParams(['tab' => 'updates'])->test(ExtensionStatsOverviewFilamentWidget::class)->assertSuccessful()->html());
+    $tile = fn (string $tab): DOMElement => domElement($tiles, '//*[@data-extension-tile="' . $tab . '"]');
+
+    expect(trim($tile('updates')->textContent))->toContain((string) count($listed('updates')))
+        ->and($tiles->query('//*[@data-extension-tile="installed"] | //*[@data-extension-tile="uninstalled"]'))->toHaveCount(0)
+        ->and(domAttribute($tile('updates'), 'aria-current'))->toBe('true')
+        ->and(trim($tile('updates')->textContent))->toContain(__('capell-admin::generic.extension_tiles.selected'))
+        ->and(domAttribute($tile('updates'), 'href'))->toBe(ExtensionsPage::getUrl());
+
+    Livewire::withQueryParams(['tab' => 'updates'])
+        ->test(ExtensionsPage::class)
+        ->assertCanSeeTableRecords(['vendor/update-extension'])
+        ->assertCanNotSeeTableRecords(['vendor/enabled-extension', 'vendor/disabled-extension', 'vendor/uninstalled-extension'])
         ->set('activeTab', 'installed')
-        ->assertCanSeeTableRecords([
-            'vendor/enabled-extension',
-            'vendor/disabled-extension',
-        ])
-        ->assertCanNotSeeTableRecords([
-            'vendor/uninstalled-extension',
-        ])
+        ->assertCanSeeTableRecords(['vendor/enabled-extension', 'vendor/disabled-extension', 'vendor/update-extension'])
+        ->assertCanNotSeeTableRecords(['vendor/uninstalled-extension'])
         ->set('activeTab', 'uninstalled')
-        ->assertCanSeeTableRecords([
-            'vendor/uninstalled-extension',
-        ])
-        ->assertCanNotSeeTableRecords([
-            'vendor/enabled-extension',
-            'vendor/disabled-extension',
-        ]);
+        ->assertCanSeeTableRecords(['vendor/uninstalled-extension'])
+        ->assertCanNotSeeTableRecords(['vendor/enabled-extension', 'vendor/disabled-extension']);
 });
 
 it('sorts extension management entries by the latest install or update time by default', function (): void {
@@ -1980,11 +2046,18 @@ it('keeps the extensions hub free of sub navigation and moves sibling extension 
 });
 
 it('does not suppress core page navigation when registering extension pages', function (): void {
+    test()->actingAsAdmin();
+
     CapellAdmin::registerExtensionPage('vendor/local-extension', PlainRegisteredExtensionPage::class);
 
+    // The plain page inherits Filament's flag, so hiding it silences that shared flag; core pages declare their own.
     expect(PlainRegisteredExtensionPage::shouldRegisterNavigation())->toBeFalse()
         ->and(CapellDashboard::shouldRegisterNavigation())->toBeTrue()
-        ->and(ExtensionsPage::shouldRegisterNavigation())->toBeTrue();
+        ->and(ExtensionsPage::shouldRegisterNavigation())->toBeTrue()
+        ->and(ReportsPage::shouldRegisterNavigation())->toBeFalse()
+        ->and(SecurityPage::shouldRegisterNavigation())->toBeFalse()
+        ->and(SiteAdminMetricsPage::shouldRegisterNavigation())->toBeTrue()
+        ->and(TranslationBoardPage::shouldRegisterNavigation())->toBeTrue();
 });
 
 it('keeps every registered extension page for a package', function (): void {
@@ -2177,6 +2250,22 @@ it('does not display an urgent health badge for an advisory without an action', 
     expect(domElement(domXPath($html), '//*[@data-extension-row]')->getAttribute('data-extension-status'))->toBe('active')
         ->and($html)->not->toContain('data-extension-attention');
 });
+
+it('shows an extension row group in plain words with capitals for acronyms', function (string $group, string $shown): void {
+    $html = view('capell-admin::filament.pages.extensions.extension-row', [
+        'record' => ['label' => 'Example', 'packageName' => 'vendor/example', 'version' => '1.0.0', 'installed' => true, 'productGroup' => $group],
+    ])->render();
+
+    expect(domElement(domXPath($html), '//*[@data-extension-row]')->textContent)
+        ->toContain($shown)
+        ->not->toContain($group)
+        ->not->toContain('Capell Ai');
+})->with([
+    'ai' => ['capell-ai', 'AI'],
+    'seo' => ['Capell Search & Seo', 'Search & SEO'],
+    'crm' => ['Capell Engagement & Crm', 'Engagement & CRM'],
+    'plain' => ['Capell Publishing', 'Publishing'],
+]);
 
 it('gives each extension row one status, most urgent first, and keeps updates separate from faults', function (array $record, string $status, bool $showsUpdate): void {
     $html = view('capell-admin::filament.pages.extensions.extension-row', [
@@ -2414,7 +2503,68 @@ it('shows an uninstalled extension without admin links and offers to install it'
     expect($html)->toContain(__('capell-admin::generic.extension_status_not_installed'))
         ->not->toContain('data-extension-details-links');
 
+    // The page opens on Added; an extension not yet added is under Available.
     Livewire::test(ExtensionsPage::class)
+        ->set('activeTab', 'uninstalled')
         ->mountTableAction('viewExtensionDetails', 'vendor/not-yet')
         ->assertMountedActionModalSee(__('capell-admin::button.install_extension'));
+});
+
+it('groups the Extensions dashboard widgets into sections when customising it', function (): void {
+    grantExtensionsPageAccess();
+    Permission::findOrCreate('View:SettingsPage', 'web');
+    test()->authenticatedUser()->givePermissionTo('View:SettingsPage');
+
+    $page = Livewire::test(ExtensionsPage::class)
+        ->mountAction('customiseExtensionsDashboard')
+        ->assertSee(__('capell-admin::dashboard.section_health'));
+
+    $layout = array_map(array_values(...), $page->get('mountedActions.0.data.widget_layout'));
+
+    expect(array_column($layout['health'], 'key'))->toBe(['extensions.health'])
+        ->and(array_column($layout['content'], 'key'))->toContain('extensions.installed');
+
+    $page->callMountedAction()->assertHasNoActionErrors();
+
+    $order = AdminSettings::instance()->refresh()->widget_order;
+    foreach ($layout['content'] as $item) {
+        expect($order['extensions.health'])->toBeGreaterThan($order[$item['key']]);
+    }
+});
+
+it('shows an installed extension card group in plain words in the heading and the tags', function (): void {
+    $html = view('capell-admin::filament.pages.extensions.extension-card', [
+        'record' => ['label' => 'Example', 'packageName' => 'vendor/example', 'version' => '1.0.0', 'installed' => true, 'productGroup' => 'Capell AI'],
+    ])->render();
+
+    expect(strip_tags($html))
+        ->toContain('AI')
+        ->not->toContain('Capell Ai')
+        ->not->toContain('Capell AI')
+        ->not->toContain('A I');
+});
+
+it('names product groups in plain words in the extensions filter and its indicator', function (): void {
+    grantExtensionsPageAccess();
+
+    $manifest = CapellManifestData::fromArray(capellManifestV3Array(
+        name: 'vendor/ai-helper',
+        surfaces: ['admin'],
+        overrides: ['displayName' => 'Helper', 'product' => ['group' => 'Capell AI', 'tier' => 'free', 'bundle' => 'ai']],
+    ), sys_get_temp_dir());
+    resolve(CapellPackageRegistry::class)->fill([$manifest->name => $manifest]);
+    CapellCore::registerManifestPackage($manifest);
+    CapellExtension::query()->create([
+        'composer_name' => 'vendor/ai-helper',
+        'name' => 'Helper',
+        'version' => '1.0.0',
+        'status' => ExtensionStatusEnum::Enabled,
+        'installed_at' => now(),
+    ]);
+
+    Livewire::test(InstalledExtensionsFilamentWidget::class)
+        ->filterTable('extension_filters', ['tag' => 'Capell AI'])
+        ->assertCanSeeTableRecords(['vendor/ai-helper'])
+        ->assertSee(__('capell-admin::filter.product_group') . ': AI')
+        ->assertSeeHtmlInOrder(['value="Capell AI"', '>', 'AI']);
 });

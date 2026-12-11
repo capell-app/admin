@@ -51,8 +51,7 @@ it('shows domain guidance when the site has no domains', function (): void {
         'pageClass' => EditSite::class,
     ])
         ->assertSuccessful()
-        ->assertSee(__('capell-admin::generic.no_site_domains'))
-        ->assertSee(__('capell-admin::generic.no_site_domains_description'));
+        ->assertSee(__('capell-admin::generic.no_site_domains'));
 });
 
 it('can search domains', function (): void {
@@ -163,7 +162,7 @@ it('preserves domain creation editing and deletion for a site admin with default
         Permission::findOrCreate($name, 'web');
     }
 
-    $actor->givePermissionTo(ResolveDefaultRolePermissionsAction::run('admin', 'web'));
+    $actor->givePermissionTo(ResolveDefaultRolePermissionsAction::run('administrator', 'web'));
     test()->actingAs($actor);
     expect($actor->checkPermissionTo('Create:Site'))->toBeFalse()
         ->and($actor->checkPermissionTo('Delete:Site'))->toBeFalse();

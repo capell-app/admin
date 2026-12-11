@@ -14,14 +14,17 @@ use Capell\Admin\Actions\Publishing\ScheduleRecordPublishAction;
 use Capell\Admin\Actions\Publishing\ScheduleRecordUnpublishAction;
 use Capell\Admin\Actions\Publishing\ToggleRecordStatusAction;
 use Capell\Admin\Actions\Publishing\UnpublishRecordAction;
+use Capell\Admin\Actions\Reports\BuildPublishingReadinessReportAction;
 use Capell\Admin\Contracts\Extenders\PublishPanelExtender;
 use Capell\Admin\Data\Pages\PublishPanelViewData;
 use Capell\Admin\Data\Pages\PublishVisibilityActionResultData;
 use Capell\Admin\Data\Publishing\PublishReadinessData;
 use Capell\Core\Data\Publishing\PublicationTransitionResultData;
 use Capell\Core\Enums\UrlTypeEnum;
+use Capell\Core\Models\AssetAttachment;
 use Capell\Core\Models\Contracts\Publishable;
 use Capell\Core\Models\Contracts\Statusable;
+use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Support\Permissions\SiteAccess;
@@ -109,6 +112,71 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
     }
 
     /**
+     * Everything stopping a page from being published, each with the way to fix it: the editor's
+     * own checks first, then any Critical publishing-readiness finding they do not cover. Only
+     * pages are checked, so other records have none.
+     *
+     * @return list<array{message: string, fix: string}>
+     */
+    #[Computed]
+    public function blockers(): array
+    {
+        $record = $this->record();
+
+        if (! $record instanceof Page) {
+            return [];
+        }
+
+        $checks = $this->readiness()->blockingCheckIds;
+        $blockers = array_values(array_map(fn (string $check): array => [
+            'message' => $this->blockerMessage($check),
+            'fix' => $this->blockerFix($check),
+        ], $checks));
+
+        $findings = BuildPublishingReadinessReportAction::make()->criticalFindings([$record->getKey()])[$record->getKey()] ?? [];
+
+        foreach ($findings as $finding) {
+            $check = (string) ($finding->evidence['check'] ?? '');
+
+            if (! in_array($check, $checks, true)) {
+                $blockers[] = ['message' => $finding->title, 'fix' => $this->blockerFix($check, $finding->remediation)];
+            }
+        }
+
+        return $blockers;
+    }
+
+    /**
+     * How many images on a page have no alt text and are not marked decorative.
+     * It is a warning, never a blocker: alt text is asked for, not required, so
+     * the page can still be published.
+     */
+    #[Computed]
+    public function imagesMissingAlt(): int
+    {
+        $record = $this->record();
+
+        if (! $record instanceof Page) {
+            return 0;
+        }
+
+        $attachedIds = SiteAccess::current()->query(AssetAttachment::class)
+            ->where('related_type', $record->getMorphClass())
+            ->where('related_id', $record->getKey())
+            ->where('asset_type', (new Media)->getMorphClass())
+            ->pluck('asset_id');
+
+        return SiteAccess::current()->query(Media::class)
+            ->where(fn (Builder $query) => $query
+                ->where(fn (Builder $own) => $own->where('model_type', $record->getMorphClass())->where('model_id', $record->getKey()))
+                ->orWhereIn('id', $attachedIds))
+            ->with('translations')
+            ->get()
+            ->filter(fn (Media $media): bool => $media->isImage() && ! $media->isDecorative() && blank($media->getAltText()))
+            ->count();
+    }
+
+    /**
      * Extender slots — only Page carries the `PagePublishStateData` contract the
      * `PublishPanelExtender` API expects (workspace/preview info from add-ons), so
      * non-Page records render no extensions.
@@ -184,33 +252,25 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
 
     public function setExpiryAction(): Action
     {
-        return Action::make('setExpiry')
-            ->label(fn (): string => $this->setExpiryLabel())
-            ->tooltip(fn (): string => $this->setExpiryLabel())
+        return $this->unpublishDateAction(Action::make('setExpiry'))
+            ->label(__('capell-admin::publish_panel.edit'))
+            ->tooltip(__('capell-admin::publish_panel.edit'))
             ->icon('heroicon-m-pencil')
             ->iconButton()
-            ->visible(fn (): bool => $this->canEdit() && $this->viewData()->isPublishable() && ($this->viewData()->isLive() || $this->viewData()->isScheduled()))
-            ->fillForm(fn (): array => [
-                'unpublish_at' => $this->viewData()->expiresAt?->toDateTimeString(),
-            ])
-            ->schema([
-                DateTimePicker::make('unpublish_at')
-                    ->label(__('capell-admin::publish_panel.expires'))
-                    ->seconds(false)
-                    ->required()
-                    ->minDate(now())
-                    ->rules(['after:now']),
-            ])
-            ->action(function (array $data): void {
-                $this->perform(
-                    fn (Model&Publishable $record, AuthenticatedUser $actor): PublicationTransitionResultData => ScheduleRecordUnpublishAction::run(
-                        $record,
-                        $actor,
-                        CarbonImmutable::parse((string) $data['unpublish_at']),
-                    ),
-                    'scheduled_unpublish_notification',
-                );
-            });
+            ->visible(fn (): bool => $this->canEditUnpublishDate() && $this->viewData()->hasScheduledUnpublish());
+    }
+
+    /**
+     * Offered in the footer menu while a live or scheduled record has no unpublish date, because
+     * the "Unpublishes on" row only appears once a real date is set.
+     */
+    public function scheduleUnpublishAction(): Action
+    {
+        return $this->unpublishDateAction(Action::make('scheduleUnpublish'))
+            ->label(__('capell-admin::publish_panel.schedule_unpublish'))
+            ->icon('heroicon-m-calendar-days')
+            ->color('gray')
+            ->visible(fn (): bool => $this->canEditUnpublishDate() && ! $this->viewData()->hasScheduledUnpublish());
     }
 
     public function revertToDraftAction(): Action
@@ -279,7 +339,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
                 : __('capell-admin::publish_panel.activate'))
             ->icon(fn (): string => $this->viewData()->isEnabled() ? 'heroicon-m-pause-circle' : 'heroicon-m-play-circle')
             ->color('gray')
-            ->link()
+            ->button()
             ->visible(fn (): bool => $this->canEdit() && $this->viewData()->isStatusable())
             ->action(function (): void {
                 $record = $this->record();
@@ -316,7 +376,16 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
     }
 
     /**
-     * The Version history link opens the page editor's drawer, which only the
+     * The footer's publish actions. The page editor offers them in its Publish
+     * button's menu instead, so a page's panel shows its status only.
+     */
+    public function showsActionBar(): bool
+    {
+        return $this->canEdit() && ! $this->record() instanceof Page;
+    }
+
+    /**
+     * The History link opens the page editor's drawer, which only the
      * page editor offers, so other publishable records show no link.
      */
     public function showsVersionHistoryLink(): bool
@@ -358,6 +427,42 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             : __('capell-admin::publish_panel.blocker_ask_editor');
     }
 
+    private function blockerMessage(string $check): string
+    {
+        return match ($check) {
+            'publishing.blueprint.missing' => __('capell-admin::publish_panel.blocker_blueprint_missing'),
+            'publishing.layout.missing' => __('capell-admin::publish_panel.blocker_layout_missing'),
+            'publishing.translation.missing' => __('capell-admin::publish_panel.blocker_translation_missing'),
+            'publishing.url.active-missing' => __('capell-admin::publish_panel.blocker_url_active_missing'),
+            default => __('capell-admin::publish_panel.blocker_unknown'),
+        };
+    }
+
+    /**
+     * What to do about a blocker. Someone who cannot make the change is told to ask an editor.
+     */
+    private function blockerFix(string $check, ?string $remediation = null): string
+    {
+        $askEditor = __('capell-admin::publish_panel.blocker_ask_editor');
+
+        if ($check === 'publishing.url.active-missing') {
+            $instruction = $this->pageUrlRecoveryInstruction();
+
+            return $instruction === $askEditor ? $askEditor : ($remediation ?? $instruction);
+        }
+
+        if (! $this->canEdit()) {
+            return $askEditor;
+        }
+
+        return $remediation ?? match ($check) {
+            'publishing.blueprint.missing' => __('capell-admin::publish_panel.blocker_next_blueprint_missing'),
+            'publishing.layout.missing' => __('capell-admin::publish_panel.blocker_next_layout_missing'),
+            'publishing.translation.missing' => __('capell-admin::publish_panel.blocker_next_translation_missing'),
+            default => $askEditor,
+        };
+    }
+
     private function record(): Model
     {
         /** @var class-string<Model> $class */
@@ -381,11 +486,35 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
         return $record;
     }
 
-    private function setExpiryLabel(): string
+    private function unpublishDateAction(Action $action): Action
     {
-        return $this->viewData()->hasScheduledUnpublish()
-            ? __('capell-admin::publish_panel.edit')
-            : __('capell-admin::publish_panel.set');
+        return $action
+            ->fillForm(fn (): array => [
+                'unpublish_at' => $this->viewData()->expiresAt?->toDateTimeString(),
+            ])
+            ->schema([
+                DateTimePicker::make('unpublish_at')
+                    ->label(__('capell-admin::publish_panel.expires'))
+                    ->seconds(false)
+                    ->required()
+                    ->minDate(now())
+                    ->rules(['after:now']),
+            ])
+            ->action(function (array $data): void {
+                $this->perform(
+                    fn (Model&Publishable $record, AuthenticatedUser $actor): PublicationTransitionResultData => ScheduleRecordUnpublishAction::run(
+                        $record,
+                        $actor,
+                        CarbonImmutable::parse((string) $data['unpublish_at']),
+                    ),
+                    'scheduled_unpublish_notification',
+                );
+            });
+    }
+
+    private function canEditUnpublishDate(): bool
+    {
+        return $this->canEdit() && $this->viewData()->isPublishable() && ($this->viewData()->isLive() || $this->viewData()->isScheduled());
     }
 
     private function actor(): ?AuthenticatedUser
@@ -437,7 +566,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
 
     private function invalidateComputedState(): void
     {
-        unset($this->viewData, $this->readiness, $this->extensions);
+        unset($this->viewData, $this->readiness, $this->extensions, $this->blockers, $this->imagesMissingAlt);
     }
 
     private function afterChange(

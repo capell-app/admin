@@ -10,6 +10,7 @@ use Capell\Admin\Data\Reports\ReportFindingData;
 use Capell\Admin\Filament\Concerns\GatedByRoleAndSettings;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
+use Carbon\CarbonImmutable;
 use Filament\Widgets\Widget;
 use Override;
 
@@ -21,7 +22,7 @@ final class NeedsAttentionFilamentWidget extends Widget implements CapellFilamen
     protected static string $settingsKey = 'needs_attention';
 
     /** @var list<string> */
-    protected static array $rolesConfigKeys = ['editor', 'admin', 'super_admin'];
+    protected static array $rolesConfigKeys = ['author', 'editor', 'administrator', 'super_admin'];
 
     protected string $view = 'capell-admin::widgets.dashboard.needs-attention';
 
@@ -42,5 +43,13 @@ final class NeedsAttentionFilamentWidget extends Widget implements CapellFilamen
         $actor = auth()->user();
 
         return $actor === null ? [] : BuildDashboardAttentionAction::run($actor, $this->getDashboardSiteId());
+    }
+
+    /** When the findings behind this tile were last refreshed, or null while they have not been. */
+    public function refreshedAt(): ?CarbonImmutable
+    {
+        $actor = auth()->user();
+
+        return $actor === null ? null : BuildDashboardAttentionAction::make()->refreshedAt($actor, $this->getDashboardSiteId());
     }
 }

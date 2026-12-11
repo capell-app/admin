@@ -29,13 +29,14 @@
         "ext-simplexml": "*",
         "amidesfahani/filament-tinyeditor": "^4.0|^5.0",
         "bezhansalleh/filament-shield": "^4.1",
-        "capell-app/core": "^1.0.91",
+        "capell-app/core": "^1.0.92",
         "codewithdennis/filament-select-tree": "^4.0",
         "filament/filament": "^5.12.1",
         "filament/spatie-laravel-media-library-plugin": "^5.12.1",
         "filament/spatie-laravel-settings-plugin": "^5.12.1",
         "guava/filament-icon-picker": "^3.0|^4.0|^5.0",
         "guzzlehttp/guzzle": "^7.5|^8.0",
+        "guzzlehttp/psr7": "^2.6.3||^3.0",
         "lara-zeus/spatie-translatable": "^1.0|^2.0",
         "laravel/framework": "^13.0",
         "laravel/prompts": "^0.2|^0.3",
@@ -60,7 +61,8 @@
         "psr-4": {
             "Capell\\Admin\\Tests\\": "tests/",
             "StandalonePackage\\": "tests/Fixtures/StandalonePackage/src/",
-            "Capell\\CompanionFixture\\": "tests/Fixtures/CompanionPackage/src/"
+            "Capell\\CompanionFixture\\": "tests/Fixtures/CompanionPackage/src/",
+            "Acme\\HostPanel\\": "tests/Fixtures/HostPanel/src/"
         }
     },
     "config": {

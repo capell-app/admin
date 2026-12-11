@@ -7,6 +7,7 @@ namespace Capell\Admin\Filament\Resources\BlockTemplates;
 use BackedEnum;
 use Capell\Admin\Enums\NavigationGroupEnum;
 use Capell\Admin\Filament\Actions\EditAction;
+use Capell\Admin\Filament\Components\Forms\Editor\ContentBuilder;
 use Capell\Admin\Filament\Resources\BlockTemplates\Pages\ManageBlockTemplates;
 use Capell\Core\Models\BlockTemplate;
 use Capell\Core\Support\Json\JsonCodec;
@@ -21,7 +22,6 @@ use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
-use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Support\Str;
 use Override;
@@ -33,6 +33,9 @@ final class BlockTemplateResource extends Resource
     protected static string|BackedEnum|null $activeNavigationIcon = Heroicon::SquaresPlus;
 
     protected static ?int $navigationSort = 45;
+
+    // Reached from the Blueprints list header, so it does not take its own sidebar item.
+    protected static bool $shouldRegisterNavigation = false;
 
     protected static ?string $recordTitleAttribute = 'name';
 
@@ -75,23 +78,13 @@ final class BlockTemplateResource extends Resource
         return $schema
             ->components([
                 Section::make(__('capell-admin::form.block_template_details'))
-                    ->columns()
                     ->schema([
                         TextInput::make('name')
                             ->label(__('capell-admin::form.name'))
                             ->required()
                             ->maxLength(255),
-                        TextInput::make('key')
-                            ->label(__('capell-admin::form.key'))
-                            ->required()
-                            ->maxLength(255)
-                            ->unique(
-                                table: BlockTemplate::class,
-                                ignoreRecord: true,
-                            ),
                         Textarea::make('description')
-                            ->label(__('capell-admin::form.description'))
-                            ->columnSpanFull(),
+                            ->label(__('capell-admin::form.description')),
                         Toggle::make('enabled')
                             ->label(__('capell-admin::form.enabled'))
                             ->default(true),
@@ -115,10 +108,6 @@ final class BlockTemplateResource extends Resource
                     ->label(__('capell-admin::table.name'))
                     ->searchable()
                     ->sortable(),
-                TextColumn::make('key')
-                    ->label(__('capell-admin::table.key'))
-                    ->searchable()
-                    ->copyable(),
                 IconColumn::make('enabled')
                     ->label(__('capell-admin::form.enabled'))
                     ->boolean()
@@ -133,16 +122,7 @@ final class BlockTemplateResource extends Resource
                 EditAction::make(),
                 DeleteAction::make(),
             ])
-            // A search that matches nothing is not a first run, and only someone who can create a template is told to.
-            ->emptyStateHeading(fn (HasTable $livewire): string => (string) ($livewire->hasTableSearch()
-                ? __('capell-admin::generic.no_block_templates_match')
-                : __('capell-admin::generic.no_block_templates')))
-            ->emptyStateDescription(fn (HasTable $livewire): string => (string) match (true) {
-                $livewire->hasTableSearch() => __('capell-admin::generic.no_block_templates_match_description'),
-                self::canCreate() => __('capell-admin::generic.no_block_templates_description'),
-                default => __('capell-admin::generic.no_block_templates_description_read_only'),
-            })
-            ->emptyStateIcon('heroicon-o-squares-2x2')
+            ->emptyStateHeading(__('capell-admin::generic.no_block_templates'))
             ->defaultSort('name');
     }
 
@@ -152,6 +132,26 @@ final class BlockTemplateResource extends Resource
         return [
             'index' => ManageBlockTemplates::route('/'),
         ];
+    }
+
+    /**
+     * Editors never type the key: it is the name in lower case with underscores, made unique with a number.
+     */
+    public static function uniqueKeyFor(string $name): string
+    {
+        // Cut short of the 255 character column so a suffix still fits.
+        $base = mb_substr(Str::slug($name, '_'), 0, 240);
+        $base = $base === '' ? 'block_template' : $base;
+
+        $key = $base;
+        $suffix = 2;
+
+        // A stored template with a built-in key would replace that built-in in the Insert list.
+        while (in_array($key, ContentBuilder::DEFAULT_TEMPLATE_KEYS, true) || BlockTemplate::query()->where('key', $key)->exists()) {
+            $key = $base . '_' . $suffix++;
+        }
+
+        return $key;
     }
 
     private static function formatBlocksState(mixed $state): string

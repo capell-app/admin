@@ -22,9 +22,9 @@ Prefer overview stats for small package counters. Use a standalone dashboard Fil
 
 ## Dashboard Composition
 
-While a site is being set up, the main dashboard holds only work: the **Get your
-site ready** checklist, recently updated pages and **Needs attention**. Filters,
-performance and package panels wait until there can be something to show. First run
+While a site is being set up, the main dashboard leads with the **Get your site
+ready** checklist above the person's own widgets; visit panels wait until there can
+be something to show. First run
 is per site: the checklist covers the first site the person can access that has a
 home page and has never gone live, or the site the work-first dashboard is scoped
 to. A site goes live the first time its home page is published and not hidden from
@@ -71,24 +71,21 @@ untouched is left. A site whose pages were created before setup kept its spec ca
 published by setup; the dashboard settles it once and says to publish its pages from the
 Pages list.
 
-The dashboard holds only setup work while no site the person can access is live. Once
-any accessible site is live, a second site still being set up gets the checklist above
-the normal dashboard, with the site named in its heading, instead of replacing it.
+Once any accessible site is live, a second site still being set up gets the checklist
+above the normal dashboard, with the site named in its heading.
 
-After that, the dashboard shows filters, a brief Needs attention summary and site
-performance. `Pulse` metrics precede the `Trends` and `Insights` panels, which sit
-side by side on desktop and stack on mobile. Visit panels appear only when the
-analytics source has counted a view or search in the selected period. Otherwise the performance section shows one sentence that
-matches the source: nothing recorded in this period yet, analytics could not be
-loaded, or no analytics provider is configured. Content `Activity` follows the
-performance section. The Filament account and information cards are not shown on
+After that, each person's dashboard starts with the widgets fixed for their role
+(see [the work-first dashboard](../../../docs/admin/dashboard-work-first-implementation.md#role-defaults)):
+their own drafts and recent changes, pages waiting for review and scheduled pages
+for people who may publish, and the site health strip for people who may open Site
+health. A widget a package registers on `DashboardEnum::Main` is off until a person
+picks it from **Add widget**; their choice is saved for them alone, and **Reset to
+default** clears it. The Filament account and information cards are not shown on
 the dashboard; signing out stays in the account menu.
 
-Register a compact overview panel with
-`CapellAdmin::registerDashboardPanel(DashboardRegionEnum::Trends, YourWidget::class, DashboardEnum::Main)`.
-Widgets without an explicit overview region remain available in **Reports →
-Dashboard tools**, rather than expanding the home page. **Explore analytics**
-opens the specialist analytics dashboard with the current filter context.
+Dashboard tools needs the `View:DashboardToolsPage` permission, which the admin
+role has by default and editors do not. The analytics dashboard shows the visit
+panels with their own site, language and period filters.
 
 ### Add a getting-started task
 
@@ -118,9 +115,8 @@ Needs attention checks up to three pages missing basic publishing requirements i
 the actor's accessible site scope. Its clear state is not a full health or readiness
 assessment; links lead to the existing specialist views for those checks.
 
-Visibility is evaluated before composition: empty regions are omitted and a lone
-lead panel fills the row. Configured Filament widgets retain their properties.
-The Reports menu reads the report registry and respects each page's access and
+Visibility is evaluated before composition: a list with nothing in it is left out.
+Configured Filament widgets retain their properties. The Reports menu reads the report registry and respects each page's access and
 navigation visibility checks; extensions do not need to add a separate menu link.
 
 ## Dashboard Buckets
@@ -300,7 +296,7 @@ final class PackageStatusWidget extends Widget implements CapellFilamentWidgetCo
     use GatedByRoleAndSettings;
 
     /** @var list<string> */
-    protected static array $rolesConfigKeys = ['admin', 'super_admin'];
+    protected static array $rolesConfigKeys = ['administrator', 'super_admin'];
 
     protected static string $settingsKey = 'vendor_package.status';
 
@@ -355,6 +351,7 @@ declare(strict_types=1);
 namespace Vendor\Package\Admin;
 
 use Capell\Admin\Contracts\DashboardSettingsContributor;
+use Capell\Admin\Enums\DashboardWidgetSectionEnum;
 
 final class PackageDashboardSettingsContributor implements DashboardSettingsContributor
 {
@@ -366,6 +363,7 @@ final class PackageDashboardSettingsContributor implements DashboardSettingsCont
                 'label' => (string) __('vendor-package::dashboard.status_widget'),
                 'group' => (string) __('vendor-package::dashboard.group'),
                 'description' => (string) __('vendor-package::dashboard.status_widget_description'),
+                'section' => DashboardWidgetSectionEnum::Health,
             ],
         ];
     }
@@ -379,6 +377,10 @@ $this->app->tag([PackageDashboardSettingsContributor::class], DashboardSettingsC
 ```
 
 Use package-prefixed keys, for example `vendor_package.status`. If two contributors provide the same key, the later-loaded contributor wins.
+
+`section` places the widget under one of the three tabs in dashboard settings: a `Capell\Admin\Enums\DashboardWidgetSectionEnum` case (`Content`, `Health` or `Marketing`). A widget without a contributor entry can declare a static `dashboardSection(): DashboardWidgetSectionEnum` method instead. Anything else lands under Content.
+
+The enum is a stable contract: cases are only ever added, never renamed or removed. A value that is not a case, a plain string included, falls back to Content, so a widget from a package built against a later release still appears.
 
 ## Defaults And Sync
 
@@ -414,10 +416,13 @@ Avoid using `setEnabledWidgets()` for new package dashboards. It stores legacy e
 
 Dashboard Filament widget order is resolved in this order:
 
-1. Widgets with negative Filament sort values stay pinned first.
-2. `AdminSettings::widget_order[$settingsKey]` wins when present.
-3. The widget's Filament sort value is used as the default.
-4. Class name order breaks ties.
+1. A widget pins itself first only by setting a negative `protected static ?int $sort` in its own class. Filament's default (`$sort` left null, read as -1) does not pin. Dashboard settings lists pinned widgets under "Fixed at the top", where they can be turned off but not moved.
+2. Unpinned widgets with a settings key group by section (Content, Health, Marketing).
+3. `AdminSettings::widget_order[$settingsKey]` wins when present, then `AdminSettings::defaultWidgetOrder()`.
+4. The widget's Filament sort value is used as the default.
+5. Class name order breaks ties.
+
+Dashboard settings shows one drag list per section, and the dashboard orders every unpinned widget that has a settings key by section first (Content, then Health, then Marketing), then by its saved order. A widget can move within its section but not ahead of an earlier section; an order saved before sections existed keeps its relative order inside each section.
 
 Use a stable, package-prefixed `settingsKey()` before relying on configured order. Widgets without a settings key can render, but users cannot reliably enable, disable, or reorder them through the dashboard settings UI.
 

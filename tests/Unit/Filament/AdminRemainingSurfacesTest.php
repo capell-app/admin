@@ -67,6 +67,9 @@ it('selects dashboard Filament widgets from install state and available sites', 
     CapellAdmin::shouldReceive('getDashboardFilamentWidgets')
         ->with(DashboardEnum::MarketingStudio)
         ->andReturn([]);
+    // The default widgets ask whether Site health may open, and Site health lists the reports.
+    CapellAdmin::shouldReceive('getReports')->andReturn([]);
+    CapellAdmin::shouldReceive('getReport')->andReturnNull();
     CapellCore::shouldReceive('getPackage')
         ->with(AdminServiceProvider::$packageName)
         ->andReturn(
@@ -89,18 +92,19 @@ it('selects dashboard Filament widgets from install state and available sites', 
         ->not->toContain($filamentInfoWidget);
 });
 
-it('returns default page relation managers based on available counts', function (): void {
+it('offers Sub-pages and no Siblings, with or without a parent', function (): void {
     test()->actingAsAdmin();
     $parent = Page::factory()->createOne();
-    $pageWithChildren = Page::factory()->parent($parent)->children()->create();
-    $pageWithoutRelations = Page::factory()->createOne();
+    $pageWithParent = Page::factory()->parent($parent)->createOne();
+    $topLevelPage = Page::factory()->createOne();
 
-    // Web addresses moved to the SEO settings tab and Siblings was removed, so
-    // only Sub-pages remains, and only for a page that has some.
-    expect(DefaultRelationManagerTestConfigurator::relationManagers($pageWithChildren))->toBe([
+    // Sub-pages shows even when empty, so its Add sub-page action is always there.
+    expect(DefaultRelationManagerTestConfigurator::relationManagers($pageWithParent))->toBe([
         ChildrenRelationManager::class,
     ])
-        ->and(DefaultRelationManagerTestConfigurator::relationManagers($pageWithoutRelations))->toBe([]);
+        ->and(DefaultRelationManagerTestConfigurator::relationManagers($topLevelPage))->toBe([
+            ChildrenRelationManager::class,
+        ]);
 });
 
 it('provides no-op defaults for schema extenders', function (): void {

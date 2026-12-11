@@ -8,6 +8,7 @@ return [
     'summary' => 'Open findings', 'last_scan' => 'Last finding seen', 'never' => 'No findings have been recorded',
     'analyser' => 'Security analyser', 'analyser_available' => 'Available', 'analyser_unavailable' => 'Not available',
     'scan' => 'Run scan now', 'fix_approved' => 'Fix approved weaknesses now',
+    'fix_approved_description' => 'Capell scans again, then applies only the fixes you have approved, to the findings that scan confirms. Ineligible findings are skipped.',
     'scan_result' => 'Scan complete: :new new, :reopened reopened, :resolved resolved.',
     'scan_failures' => ':count checks or sources could not finish. Ask a server administrator to investigate.',
     'fix_result' => 'Fixes: :applied applied, :failed failed, :skipped skipped.',
@@ -34,5 +35,7 @@ return [
     'history' => 'Remediation history', 'history_limit' => 'Showing the latest 50 runs.', 'show_all_history' => 'Show all history', 'show_recent_history' => 'Show recent history', 'no_history' => 'No automatic fixes have been attempted.',
     'before' => 'Before', 'after' => 'After', 'details' => 'Show changes',
     'attention_title' => 'Security findings need attention', 'attention_count' => ':count open high or critical findings need review.',
+    'health_attention' => '{1} :count security finding needs review.|[2,*] :count security findings need review.',
+    'health_quiet_link' => 'Security scans, approvals and history',
     'open_security' => 'Review security findings', 'widget' => 'Security attention',
 ];

@@ -5,23 +5,29 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Resources\Users\Schemas;
 
 use Capell\Admin\Actions\Users\ListAdminLanguageOptionsAction;
+use Capell\Admin\Actions\Users\ShouldOfferAdminLanguageChoiceAction;
 use Capell\Admin\Data\Schemas\UserSchemaContextData;
 use Capell\Admin\Enums\UserSchemaHookEnum;
-use Capell\Admin\Filament\Components\Forms\FixedWidthSidebar;
+use Capell\Admin\Exceptions\ProtectedAccountException;
 use Capell\Admin\Filament\Components\Forms\MediaLibraryFileUpload;
 use Capell\Admin\Filament\Contracts\FormConfigurator;
 use Capell\Admin\Support\Schemas\AdminSchemaExtensionPipeline;
 use Capell\Admin\Support\Users\AccountWideRoles;
+use Capell\Admin\Support\Users\HiddenRoles;
 use Capell\Admin\Support\Users\RoleLabel;
 use Capell\Admin\Support\Users\SiteAccessFields;
+use Capell\Admin\Support\Users\SuperAdminProtection;
 use Capell\Core\Contracts\Permissions\UserAccess;
 use Capell\Core\Support\Database\RuntimeSchemaState;
+use Capell\Core\Support\Permissions\DeveloperTools;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\TableName;
+use Closure;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
@@ -75,11 +81,11 @@ class UserForm implements FormConfigurator
 
             TextInput::make('password')
                 ->label(__('capell-admin::form.password'))
-                ->helperText(fn (string $operation): string => $operation === 'create' ? (string) __('capell-admin::generic.user_password_info_create') : (string) __('capell-admin::generic.user_password_info'))
+                ->helperText(fn (string $operation): string => self::isCreating($operation) ? (string) __('capell-admin::generic.user_password_info_create') : (string) __('capell-admin::generic.user_password_info'))
                 ->password()
                 ->maxLength(250)
                 ->dehydrated(fn (?string $state): bool => filled($state))
-                ->required(fn (string $operation): bool => $operation === 'create'),
+                ->required(fn (string $operation): bool => self::isCreating($operation)),
 
             TextInput::make('password_confirmation')
                 ->label(__('capell-admin::form.password_confirmation'))
@@ -87,7 +93,7 @@ class UserForm implements FormConfigurator
                 ->password()
                 ->maxLength(250)
                 ->dehydrated(false)
-                ->required(fn (string $operation): bool => $operation === 'create')
+                ->required(fn (string $operation): bool => self::isCreating($operation))
                 ->requiredWith('password')
                 ->same('password'),
 
@@ -103,7 +109,7 @@ class UserForm implements FormConfigurator
                 ->relationship(
                     name: 'roles',
                     titleAttribute: 'name',
-                    modifyQueryUsing: fn (Builder $query): Builder => $query->orderBy('name'),
+                    modifyQueryUsing: fn (Builder $query): Builder => HiddenRoles::exclude($query)->orderBy('name'),
                 )
                 ->getOptionLabelFromRecordUsing(fn (Role $record): string => RoleLabel::label($record->name))
                 ->descriptions(fn (): array => self::roleDescriptions())
@@ -112,15 +118,32 @@ class UserForm implements FormConfigurator
                 ->live()
                 ->visible(fn (): bool => self::canManageRoles())
                 ->dehydrated(false)
+                ->rule(fn (?Model $record): Closure => function (string $attribute, mixed $value, Closure $fail) use ($record): void {
+                    $refusal = $record instanceof Model && $record->exists
+                        ? SuperAdminProtection::roleChangeRefusal($record, is_array($value) ? array_values($value) : [])
+                        : null;
+
+                    if ($refusal !== null) {
+                        $fail($refusal);
+                    }
+                })
                 ->saveRelationshipsUsing(function (Model $record, mixed $state): void {
                     if (! self::canManageRoles() || ! method_exists($record, 'roles')) {
                         return;
                     }
 
-                    $roleIds = is_array($state) ? $state : [];
+                    // The form never shows the hidden roles, so it must not take them away either.
+                    $roleIds = array_values(array_unique([...(is_array($state) ? array_values($state) : []), ...HiddenRoles::heldRoleIds($record)]));
+
+                    // The form rule shows this in place; this stops any other caller.
+                    $refusal = SuperAdminProtection::roleChangeRefusal($record, $roleIds);
+
+                    throw_if($refusal !== null, ProtectedAccountException::class, $refusal);
 
                     $record->roles()->sync($roleIds);
                 }),
+
+            ...self::developerToolsField($schema),
 
             ...$pipeline->userComponentsForHook($schema, UserSchemaHookEnum::AfterRoles, $context),
         ];
@@ -176,16 +199,9 @@ class UserForm implements FormConfigurator
             ...$pipeline->userComponentsForHook($schema, UserSchemaHookEnum::Footer, $context),
         ];
 
-        $sidebarComponents = $pipeline->userSidebarComponents($schema, $context);
-
-        if ($sidebarComponents === []) {
-            return $mainSections;
-        }
-
         return [
-            FixedWidthSidebar::make()
-                ->mainSchema($mainSections)
-                ->sidebarSchema($sidebarComponents),
+            ...$mainSections,
+            ...$pipeline->userSidebarComponents($schema, $context),
         ];
     }
 
@@ -263,6 +279,8 @@ class UserForm implements FormConfigurator
                 ->label(__('capell-admin::form.preferred_admin_language'))
                 ->helperText(__('capell-admin::form.preferred_admin_language_helper'))
                 ->options(fn (): array => ListAdminLanguageOptionsAction::run()->all())
+                // Like the user menu: with one admin language there is nothing to choose.
+                ->visible(fn (): bool => ShouldOfferAdminLanguageChoiceAction::run())
                 ->rules([
                     'nullable',
                     Rule::exists(TableName::resolve('languages'), 'id')->where('status', true),
@@ -270,6 +288,35 @@ class UserForm implements FormConfigurator
                 ->searchable()
                 ->preload()
                 ->nullable(),
+        ];
+    }
+
+    /**
+     * "Show developer tools" is a switch on the account, not a role. Only the super admin sees it,
+     * and the save refuses anyone else, whatever the form sends.
+     *
+     * @return list<Toggle>
+     */
+    private static function developerToolsField(Schema $schema): array
+    {
+        if (! self::formModelHasColumn($schema, DeveloperTools::COLUMN)) {
+            return [];
+        }
+
+        return [
+            Toggle::make(DeveloperTools::COLUMN)
+                ->label(__('capell-admin::form.show_developer_tools'))
+                ->helperText(__('capell-admin::generic.show_developer_tools_info'))
+                ->visible(fn (): bool => DeveloperTools::mayChange(auth()->user()))
+                ->dehydrated(false)
+                ->columnSpanFull()
+                ->saveRelationshipsUsing(function (Model $record, mixed $state): void {
+                    if (! DeveloperTools::mayChange(auth()->user())) {
+                        return;
+                    }
+
+                    $record->forceFill([DeveloperTools::COLUMN => (bool) $state])->save();
+                }),
         ];
     }
 
@@ -286,5 +333,11 @@ class UserForm implements FormConfigurator
         }
 
         return SiteAccess::forActor($actor)->isGlobal();
+    }
+
+    /** The list page's create modal runs the form as `createOption`. */
+    private static function isCreating(string $operation): bool
+    {
+        return in_array($operation, ['create', 'createOption'], true);
     }
 }

@@ -9,7 +9,7 @@ use Capell\Admin\Actions\CreateDefaultPagesAction;
 use Capell\Admin\Actions\Media\StoreAdminUploadedFilesAction;
 use Capell\Admin\Actions\Media\ValidateAdminUploadStateAction;
 use Capell\Admin\Actions\Notifications\ResolveDefaultPackageOperationRecipientsAction;
-use Capell\Admin\Console\Commands\AdminLoginLinkCommand;
+use Capell\Admin\Actions\Users\ListAdminTranslationLocalesAction;
 use Capell\Admin\Console\Commands\CacheConfiguratorsCommand;
 use Capell\Admin\Console\Commands\CacheWidgetsCommand;
 use Capell\Admin\Console\Commands\ClearCacheCommand;
@@ -18,11 +18,12 @@ use Capell\Admin\Console\Commands\ClearWidgetsCacheCommand;
 use Capell\Admin\Console\Commands\InstallCommand;
 use Capell\Admin\Console\Commands\PruneAdminUploadGrantsCommand;
 use Capell\Admin\Console\Commands\PublishResourcesCommand;
+use Capell\Admin\Console\Commands\RefreshReportFindingsCommand;
 use Capell\Admin\Console\Commands\RepairComposerDriftCommand;
 use Capell\Admin\Console\Commands\SendUpgradeSummaryNotificationCommand;
 use Capell\Admin\Console\Commands\SetupCommand;
 use Capell\Admin\Console\Commands\SyncPermissionsCommand;
-use Capell\Admin\Console\Commands\UpgradeCommand;
+use Capell\Admin\Console\Commands\UserAccessCommand;
 use Capell\Admin\Console\Commands\ValidateThemesCommand;
 use Capell\Admin\Contracts\Backup\PageExporter;
 use Capell\Admin\Contracts\Bridges\UserResourceBridge;
@@ -66,10 +67,13 @@ use Capell\Admin\Enums\AdminAssetEnum;
 use Capell\Admin\Enums\AdminNotificationGroupEnum;
 use Capell\Admin\Enums\AdminSurfaceContributionType;
 use Capell\Admin\Enums\AdminZone;
+use Capell\Admin\Enums\CacheEnum;
 use Capell\Admin\Enums\DashboardEnum;
 use Capell\Admin\Enums\DashboardRegionEnum;
+use Capell\Admin\Enums\DashboardWidgetSectionEnum;
 use Capell\Admin\Enums\FilamentWidgetEnum;
 use Capell\Admin\Enums\PageEnum;
+use Capell\Admin\Enums\ReportHomeEnum;
 use Capell\Admin\Enums\ResourceEnum;
 use Capell\Admin\Enums\TransferDownloadEnum;
 use Capell\Admin\Events\ServingAdmin;
@@ -79,8 +83,11 @@ use Capell\Admin\Filament\Components\Forms\CapellSelect;
 use Capell\Admin\Filament\Components\Forms\FileUpload as AdminFileUpload;
 use Capell\Admin\Filament\Components\Forms\SpatieMediaLibraryFileUpload as AdminSpatieMediaLibraryFileUpload;
 use Capell\Admin\Filament\Imports\RedirectImporter;
+use Capell\Admin\Filament\ListKit\Widgets\ListKitChartWidget;
+use Capell\Admin\Filament\ListKit\Widgets\ListKitStatsWidget;
 use Capell\Admin\Filament\Livewire\PageScratchDraftPanel;
 use Capell\Admin\Filament\Livewire\PublishStatusPanel;
+use Capell\Admin\Filament\Livewire\SuggestedRedirectsTable;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\Extensions\Tables\ExtensionsTable;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
@@ -98,6 +105,7 @@ use Capell\Admin\Filament\Settings\Contributors\AdminDashboardSettingsContributo
 use Capell\Admin\Filament\Settings\CoreSettingsSchema;
 use Capell\Admin\Filament\Settings\Schemas\DashboardSettingsSchema;
 use Capell\Admin\Filament\Settings\ThemeStudioSettingsSchema;
+use Capell\Admin\Filament\Support\Tables\OneActionEmptyState;
 use Capell\Admin\Filament\Widgets\CardsFilamentWidget;
 use Capell\Admin\Filament\Widgets\ContentFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\AnalyticsInsightsFilamentWidget;
@@ -138,10 +146,13 @@ use Capell\Admin\Filament\Widgets\MarketingStudio\MarketingStudioTimelineFilamen
 use Capell\Admin\Filament\Widgets\MarketingStudio\MarketingStudioWorkQueueFilamentWidget;
 use Capell\Admin\Http\Middleware\AuthorisePeekPreview;
 use Capell\Admin\Http\Middleware\EnsureInstalledPanelAvailable;
+use Capell\Admin\Http\Responses\RenderAdminProblemPage;
 use Capell\Admin\Listeners\AdminUploadGrantTransactionListener;
 use Capell\Admin\Listeners\GrantPanelAccessToInstallUser;
+use Capell\Admin\Listeners\OpenHomepageEditorOnSignIn;
 use Capell\Admin\Listeners\RememberPageUrlRewriteForPrompt;
 use Capell\Admin\Listeners\RevokePendingInvitation;
+use Capell\Admin\Listeners\SendPasswordChangedNotification;
 use Capell\Admin\Livewire\Header\AdminTools;
 use Capell\Admin\Livewire\Header\AdminWorkspaceSwitcher;
 use Capell\Admin\Livewire\Header\NavigationTree;
@@ -222,6 +233,7 @@ use Capell\Admin\Support\Diagnostics\ExtensionHealthSiteHealthWidget;
 use Capell\Admin\Support\Diagnostics\HostLoadSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\RegistryInspector;
 use Capell\Admin\Support\Diagnostics\ServerSettingsSiteHealthReportExtender;
+use Capell\Admin\Support\Embedded\CapellScreen;
 use Capell\Admin\Support\Enums\CoreEnumPresentationContributor;
 use Capell\Admin\Support\Enums\EnumPresentationRegistry;
 use Capell\Admin\Support\Extensions\AdminContributionReceiptPreparer;
@@ -260,6 +272,7 @@ use Capell\Admin\Support\Pages\DefaultPageTableStatusResolver;
 use Capell\Admin\Support\Pages\PageUrlRewritePromptState;
 use Capell\Admin\Support\Pages\ResourcePageViewRegistry;
 use Capell\Admin\Support\PaletteRequestState;
+use Capell\Admin\Support\Permissions\AdminRoleTemplatePermissions;
 use Capell\Admin\Support\Properties\PropertyConstraintPageAuthoringValidator;
 use Capell\Admin\Support\ProvenanceRouteCollection;
 use Capell\Admin\Support\Publish\WorkflowPublishPanelExtender;
@@ -274,9 +287,11 @@ use Capell\Admin\Support\Subscribers\AdminConfiguratorsSubscriber;
 use Capell\Admin\Support\Themes\ThemeLibraryRuntime;
 use Capell\Admin\Support\Transfers\TransferOrigins;
 use Capell\Admin\Support\Upgrade\InvalidateCachedLivewireSnapshotsStep;
+use Capell\Admin\Support\Upgrade\RefreshAdminPanelUpgradeTask;
 use Capell\Admin\Support\Upgrade\RequireRecordedRouteCacheStep;
 use Capell\Admin\Support\UserMenu\UserMenuItemRegistry;
 use Capell\Admin\Support\UserMenu\UserMenuItemResolver;
+use Capell\Admin\Support\Users\SuperAdminProtection;
 use Capell\Admin\Support\Widgets\WidgetDiscovery;
 use Capell\Admin\Support\Workspace\AdminWorkspaceNavigator;
 use Capell\Admin\Support\Workspace\AdminWorkspacePreferenceStore;
@@ -289,6 +304,7 @@ use Capell\Core\Contracts\DoctorCheck;
 use Capell\Core\Contracts\Extensions\PreparesExtensionContributionReceipts;
 use Capell\Core\Contracts\FrontendRouteReservationContributor;
 use Capell\Core\Contracts\Makers\MakerRegistryInterface;
+use Capell\Core\Contracts\Permissions\RoleTemplatePermissions;
 use Capell\Core\Contracts\Redirects\RedirectUrlRecorder;
 use Capell\Core\Enums\BlueprintSubjectEnum;
 use Capell\Core\Enums\PageTypeEnum;
@@ -342,10 +358,12 @@ use Filament\Support\Facades\FilamentAsset;
 use Filament\Support\Icons\Heroicon;
 use Filament\Support\Livewire\Partials\DataStoreOverride;
 use Filament\Tables\Columns\Column;
+use Filament\Tables\Table;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Attributes\UsePolicy;
 use Illuminate\Database\Eloquent\Collection;
@@ -355,9 +373,11 @@ use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
@@ -382,6 +402,7 @@ use ReflectionClass;
 use RuntimeException;
 use Spatie\Activitylog\Models\Activity;
 use Spatie\LaravelPackageTools\Package;
+use Spatie\Permission\PermissionRegistrar;
 use Throwable;
 
 class AdminServiceProvider extends AbstractPackageServiceProvider
@@ -406,12 +427,12 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 InstallCommand::class,
                 PublishResourcesCommand::class,
                 PruneAdminUploadGrantsCommand::class,
-                AdminLoginLinkCommand::class,
+                RefreshReportFindingsCommand::class,
+                UserAccessCommand::class,
                 RepairComposerDriftCommand::class,
                 SendUpgradeSummaryNotificationCommand::class,
                 SetupCommand::class,
                 SyncPermissionsCommand::class,
-                UpgradeCommand::class,
                 ValidateThemesCommand::class,
             ])
             ->hasConfigFile(['capell-admin'])
@@ -474,12 +495,21 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         // original-path fallback reads model attributes before its allow callback,
         // which fails for virtual/nested fields. Share our persisted-data resolver.
         $this->app->bindIf(FileUpload::class, AdminFileUpload::class);
+        $this->app->bind(RoleTemplatePermissions::class, AdminRoleTemplatePermissions::class);
         $this->app->bindIf(SpatieMediaLibraryFileUpload::class, AdminSpatieMediaLibraryFileUpload::class);
+
+        // A signed-in person who hits a screen their role lacks, or a deleted record, stays inside the admin.
+        $this->callAfterResolving(ExceptionHandler::class, static function (ExceptionHandler $handler): void {
+            if ($handler instanceof Handler) {
+                $handler->renderable(new RenderAdminProblemPage);
+            }
+        });
 
         $this->registerAdminEventSystem();
         $this->registerShortCircuitingPersistentMiddleware();
 
         $this->app->scoped(PaletteRequestState::class);
+        $this->app->scoped(ListAdminTranslationLocalesAction::class);
         $this->app->scoped(ImpersonationCeiling::class);
         $this->app->scoped(AdminUploadGrantRepository::class);
         $this->app->scoped(AdminUploadDeletion::class);
@@ -514,6 +544,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
 
         // Stored public HTML carries Livewire snapshots without their rendering route, which updates reject.
         $this->app->tag([RequireRecordedRouteCacheStep::class, InvalidateCachedLivewireSnapshotsStep::class], 'capell.upgrade-steps');
+        $this->app->tag([RefreshAdminPanelUpgradeTask::class], 'capell.upgrade-tasks');
         // Each export and import remembers the panel it was started in, which later serves its download.
         $events->listen('eloquent.created: *', static function (string $event, array $payload): void {
             if (($payload[0] ?? null) instanceof Model && TransferDownloadEnum::forModel($payload[0]) instanceof TransferDownloadEnum) {
@@ -525,6 +556,12 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 resolve(TransferOrigins::class)->forget($payload[0]);
             }
         });
+        // Translated forms drop their language tabs while the install has one language, so a new or removed language shows at once.
+        $forgetLanguageTotal = static function (): void {
+            Cache::forget(CacheEnum::LanguageTotal->value);
+        };
+        $events->listen('eloquent.created: ' . Language::class, $forgetLanguageTotal);
+        $events->listen('eloquent.deleted: ' . Language::class, $forgetLanguageTotal);
         $this->app->make(Dispatcher::class)->listen(RouteMatched::class, static function (RouteMatched $event): void {
             // Each route is served as its recorded ownership says, before its middleware runs.
             resolve(InstalledPanelRuntime::class)->reconcileMatchedRoute($event->route);
@@ -777,6 +814,15 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             ReplaceResourcePageView::apply($component);
         });
 
+        // Every Capell table, including those of installed packages and those inside a host's
+        // own panel, gets the one-sentence, one-button empty state. Registered here rather than
+        // in the panel plugin so it holds wherever the table is built.
+        Table::configureUsing(static function (Table $table): void {
+            if (CapellScreen::isCapellObject($table->getLivewire())) {
+                OneActionEmptyState::configure($table);
+            }
+        });
+
         BaseFileUpload::configureUsing(
             static function (BaseFileUpload $upload): void {
                 if (! $upload instanceof SpatieMediaLibraryFileUpload) {
@@ -820,6 +866,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             AlpineComponent::make('capell-repeater-tabs', $publishDirectory . '/build/js/components/repeater-tabs.js'),
             AlpineComponent::make('capell-keyboard-shortcuts', $publishDirectory . '/build/js/components/keyboard-shortcuts.js'),
             AlpineComponent::make('capell-content-lock-heartbeat', $publishDirectory . '/build/js/components/content-lock-heartbeat.js'),
+            AlpineComponent::make('capell-media-drop-upload', $publishDirectory . '/build/js/components/media-drop-upload.js'),
         ], package: 'capell-admin');
 
         FilamentAsset::register([
@@ -846,6 +893,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             ->registerModelInterceptors()
             ->registerPageUrlRewritePrompt()
             ->registerInvitationRevocation()
+            ->registerSuperAdminProtection()
             ->registerInstallUserPanelAccess()
             ->registerActAsOwnerAuditing()
             ->registerEventSourcingBridges()
@@ -1131,6 +1179,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'category' => 'capell-admin::reports.category_content',
                 'navigationSort' => 35,
                 'capabilityTags' => ['accessibility', 'languages', 'media'],
+                'home' => ReportHomeEnum::Pages,
             ],
             PublishingReadinessReport::class => [
                 'label' => 'capell-admin::reports.publishing_readiness_label',
@@ -1138,6 +1187,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'category' => 'capell-admin::reports.category_workflow',
                 'navigationSort' => 60,
                 'capabilityTags' => ['publishing', 'workflow'],
+                'home' => ReportHomeEnum::Pages,
             ],
             DemoInstallHealthReport::class => [
                 'label' => 'capell-admin::reports.demo_install_health_label',
@@ -1172,6 +1222,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 pageClass: $pageClass,
                 navigationSort: $definition['navigationSort'],
                 capabilityTags: $definition['capabilityTags'],
+                home: $definition['home'] ?? ReportHomeEnum::Health,
             ),
             array_keys($reports),
             array_values($reports),
@@ -1236,6 +1287,11 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             // Plain alias because the namespace resolves to Capell\Admin\Livewire.
             'capell-admin-page-scratch-draft-panel' => PageScratchDraftPanel::class,
             'capell-admin-publish-status-panel' => PublishStatusPanel::class,
+            'capell-admin-suggested-redirects-table' => SuggestedRedirectsTable::class,
+            // Registered once for every list that declares the kit, under the class name
+            // Filament itself uses for resource widgets.
+            ListKitStatsWidget::class => ListKitStatsWidget::class,
+            ListKitChartWidget::class => ListKitChartWidget::class,
         ], [
             'namespace' => 'capell-admin',
             'classNamespace' => 'Capell\\Admin\\Livewire',
@@ -1436,6 +1492,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                     'capell-admin::dashboard.%s',
                     $stat['settingsDescription'] ?? 'overview_group_audience_description',
                 )),
+                section: DashboardWidgetSectionEnum::Marketing,
             );
         }
 
@@ -1551,6 +1608,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
     private function registerInstallUserPanelAccess(): self
     {
         Event::listen(InstallUserCreated::class, [GrantPanelAccessToInstallUser::class, 'handle']);
+        Event::listen(Login::class, [OpenHomepageEditorOnSignIn::class, 'handle']);
 
         return $this;
     }
@@ -1565,7 +1623,22 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
 
         if (is_string($userModel) && $userModel !== '') {
             Event::listen('eloquent.updated: ' . $userModel, [RevokePendingInvitation::class, 'handleUpdated']);
+            Event::listen('eloquent.updated: ' . $userModel, [SendPasswordChangedNotification::class, 'handle']);
         }
+
+        return $this;
+    }
+
+    private function registerSuperAdminProtection(): self
+    {
+        $userModel = config('auth.providers.users.model');
+
+        if (is_string($userModel) && $userModel !== '') {
+            Event::listen('eloquent.deleting: ' . $userModel, SuperAdminProtection::guardDeleting(...));
+        }
+
+        $roleModel = resolve(PermissionRegistrar::class)->getRoleClass();
+        Event::listen('eloquent.updating: ' . $roleModel, SuperAdminProtection::guardRoleUpdating(...));
 
         return $this;
     }
@@ -1720,6 +1793,11 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
     {
         $this->registerSchedule(function (Schedule $schedule): void {
             $schedule->command('capell:admin-prune-upload-grants')
+                ->hourly()
+                ->withoutOverlapping()
+                ->onOneServer();
+
+            $schedule->command('capell:refresh-report-findings')
                 ->hourly()
                 ->withoutOverlapping()
                 ->onOneServer();

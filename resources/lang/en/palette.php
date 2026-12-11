@@ -18,5 +18,9 @@ return [
     'save_shortcut' => 'Save changes',
     'create_another_shortcut' => 'Create and create another',
     'no_results' => 'No matches found.',
-    'search_placeholder' => 'Search pages, sites, and settings…',
+    'search_placeholder' => 'Search commands…',
+    'search_settings' => 'Settings',
+    'search_actions' => 'Actions',
+    'search_media_keyword' => 'media images',
+    'search_users_keyword' => 'users people team',
 ];

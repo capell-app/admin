@@ -59,7 +59,6 @@ function statusStripCard(string $kind, string $key, string $attribute, string $v
 }
 
 beforeEach(function (): void {
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     Site::factory()->createOne();
     MarketplaceUpdateAdvisorySnapshotTable::ensure();
     if (! Schema::hasTable('failed_jobs')) {
@@ -97,17 +96,22 @@ function statusStripHealth(int $failing, int $critical = 0): void
     Cache::put(HealthDashboardAlertContributor::CHECKS_CACHE_KEY, ['failing' => $failing, 'critical' => $critical, 'total' => 6], 300);
 }
 
-it('leads the dashboard with the status strip and KPI row', function (): void {
+it('leads an administrator dashboard with the status strip, and the KPI row once added', function (): void {
     test()->actingAsAdmin();
 
     // Installation reconciles missing widget keys before the first dashboard request.
     SyncDashboardFilamentWidgetSettingsAction::run();
+    // Recent changes is left out until there is a change to list.
+    Page::factory()->createOne(['site_id' => Site::query()->value('id')]);
 
     $page = Livewire::test(CapellDashboard::class)
         ->assertSuccessful()
         ->assertSeeLivewire(DashboardAlertsFilamentWidget::class)
-        ->assertSeeLivewire(DashboardKpisFilamentWidget::class)
+        ->assertDontSeeLivewire(DashboardKpisFilamentWidget::class)
         ->assertSeeLivewire(DashboardRecentChangesTable::class);
+
+    Livewire::test(CapellDashboard::class)->callAction('addDashboardWidget', data: ['widgets' => [DashboardKpisFilamentWidget::class]]);
+    Livewire::test(CapellDashboard::class)->assertSeeLivewire(DashboardKpisFilamentWidget::class);
 
     // Rendered once, at the top, never again inside the "More panels" section.
     expect(substr_count((string) $page->html(), 'wire:name="capell.admin.filament.widgets.dashboard.dashboard-alerts-filament-widget"'))->toBe(1);
@@ -155,7 +159,7 @@ it('extends the native publishing schedule to fourteen days without changing the
     }
 });
 
-it('rebuilds the editorial panels when the selected site gains or loses scheduled work', function (): void {
+it('shows scheduled pages only for a header site that has some', function (): void {
     test()->actingAsAdmin();
     $site = Site::factory()->createOne();
     $empty = Site::factory()->createOne();
@@ -163,10 +167,14 @@ it('rebuilds the editorial panels when the selected site gains or loses schedule
     SyncDashboardFilamentWidgetSettingsAction::run();
 
     Livewire::test(CapellDashboard::class)
-        ->assertSeeLivewire(DashboardScheduledPublishingTable::class)
-        ->set('filters.site_id', $empty->id)
-        ->assertSee(__('capell-admin::dashboard.scheduled_empty'))
-        ->set('filters.site_id', $site->id)
+        ->assertSeeLivewire(DashboardScheduledPublishingTable::class);
+
+    session()->put('capell.current_site_id', $empty->id);
+    Livewire::test(CapellDashboard::class)
+        ->assertDontSeeLivewire(DashboardScheduledPublishingTable::class);
+
+    session()->put('capell.current_site_id', $site->id);
+    Livewire::test(CapellDashboard::class)
         ->assertSeeLivewire(DashboardScheduledPublishingTable::class);
 });
 
@@ -184,8 +192,8 @@ it('remounts scoped native tables when the dashboard period changes', function (
 
 it('keeps native traffic and top pages within the sites where the actor has analytics authority', function (): void {
     $registrar = resolve(PermissionRegistrar::class);
-    $oldRole = config('capell.roles.admin');
-    config(['permission.teams' => true, 'capell.roles.admin' => 'native-analytics-admin']);
+    $oldRole = config('capell.roles.administrator');
+    config(['permission.teams' => true, 'capell.roles.administrator' => 'native-analytics-admin']);
     $registrar->teams = true;
     $registrar->setPermissionsTeamId(null);
     $registrar->forgetCachedPermissions();
@@ -226,7 +234,7 @@ it('keeps native traffic and top pages within the sites where the actor has anal
             ->and($action->dailyViews($actor, $start, $end, $siteB->id, null))->toBe([])
             ->and(DashboardTrafficChart::hasRecordedVisits($actor, 'last_30_days', $siteB->id, null))->toBeFalse();
         Livewire::test(DashboardTrafficChart::class, ['pageFilters' => ['site_id' => null, 'date_range' => 'last_30_days']])->assertSee('5 views.');
-        Livewire::test(DashboardTrafficChart::class, ['pageFilters' => ['site_id' => $siteB->id, 'date_range' => 'last_30_days']])->assertSee('0 views.');
+        Livewire::test(DashboardTrafficChart::class, ['pageFilters' => ['site_id' => $siteB->id, 'date_range' => 'last_30_days']])->assertSee(__('capell-admin::dashboard.traffic_no_visits'));
         Livewire::test(DashboardTopPagesTable::class, ['pageFilters' => ['site_id' => null, 'date_range' => 'last_30_days']])->assertSee('/allowed-native-page')->assertDontSee('/private-native-page');
         Livewire::test(DashboardTopPagesTable::class, ['pageFilters' => ['site_id' => $siteB->id, 'date_range' => 'last_30_days']])->assertDontSee('/private-native-page');
         expect($registrar->getPermissionsTeamId())->toBe($siteB->id);
@@ -238,7 +246,7 @@ it('keeps native traffic and top pages within the sites where the actor has anal
         $registrar->setPermissionsTeamId(null);
         $registrar->teams = false;
         $registrar->forgetCachedPermissions();
-        config(['permission.teams' => false, 'capell.roles.admin' => $oldRole]);
+        config(['permission.teams' => false, 'capell.roles.administrator' => $oldRole]);
     }
 });
 

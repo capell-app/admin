@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Actions;
 
-use Capell\Admin\Actions\Shield\ResolveDefaultGlobalResourcePermissionsAction;
 use Capell\Admin\Enums\CapellPermission;
+use Capell\Admin\Enums\PageEnum;
 use Capell\Admin\Enums\PermissionSyncMode;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Policies\Concerns\ResolvesShieldPermission;
 use Lorisleiva\Actions\Concerns\AsFake;
 use Lorisleiva\Actions\Concerns\AsObject;
 use Spatie\Permission\Models\Permission;
@@ -18,6 +19,7 @@ class GrantCapellDefaultRolePermissionsAction
 {
     use AsFake;
     use AsObject;
+    use ResolvesShieldPermission;
 
     public function handle(PermissionSyncMode $mode): void
     {
@@ -25,11 +27,12 @@ class GrantCapellDefaultRolePermissionsAction
 
         AssignPermissionsToRole::run(
             resources: [ResourceEnum::PageUrl, ResourceEnum::Theme, ResourceEnum::Blueprint, ResourceEnum::Language, ResourceEnum::Activity, ResourceEnum::BlockTemplate],
+            pages: [PageEnum::DashboardTools],
             guardName: $guard,
         );
 
-        foreach ($this->rolePermissionMap($mode, $guard) as $roleName => $permissionNames) {
-            $role = Role::findOrCreate($roleName, $guard);
+        foreach ($this->rolePermissionMap($mode, $guard) as $roleKey => $permissionNames) {
+            $role = Role::findOrCreate($this->roleName($roleKey), $guard);
 
             foreach ($permissionNames as $permissionName) {
                 if (! $role->hasPermissionTo($permissionName, $guard)) {
@@ -41,14 +44,23 @@ class GrantCapellDefaultRolePermissionsAction
         resolve(PermissionRegistrar::class)->forgetCachedPermissions();
     }
 
+    /** The configured name of a `capell.roles` key, so a host that renames a role keeps its permissions. */
+    private function roleName(string $roleKey): string
+    {
+        $configured = config('capell.roles.' . $roleKey);
+
+        return is_string($configured) && $configured !== '' ? $configured : $roleKey;
+    }
+
     /**
      * @return array<string, array<int, string>>
      */
     private function rolePermissionMap(PermissionSyncMode $mode, string $guardName): array
     {
         $rolePermissionMap = [
+            'author' => [],
             'editor' => [],
-            'admin' => [],
+            'administrator' => [],
             'super_admin' => [],
         ];
 
@@ -62,9 +74,10 @@ class GrantCapellDefaultRolePermissionsAction
             }
         }
 
-        $rolePermissionMap['admin'] = [
-            ...$rolePermissionMap['admin'],
-            ...ResolveDefaultGlobalResourcePermissionsAction::run(),
+        $rolePermissionMap['administrator'] = [
+            ...$rolePermissionMap['administrator'],
+            // Site-wide figures are for the people who run the site, not editors.
+            self::permission('view', class_basename(PageEnum::DashboardTools->value)),
         ];
 
         $pageUrlPermissions = [
@@ -81,15 +94,11 @@ class GrantCapellDefaultRolePermissionsAction
                 ->pluck('name')
                 ->all();
 
-            $rolePermissionMap['editor'] = [
-                ...$rolePermissionMap['editor'],
-                ...$existingPageUrlPermissions,
-            ];
-        } else {
-            $rolePermissionMap['editor'] = [
-                ...$rolePermissionMap['editor'],
-                ...$pageUrlPermissions,
-            ];
+            $pageUrlPermissions = $existingPageUrlPermissions;
+        }
+
+        foreach (['author', 'editor'] as $writer) {
+            $rolePermissionMap[$writer] = [...$rolePermissionMap[$writer], ...$pageUrlPermissions];
         }
 
         return array_map(

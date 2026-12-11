@@ -26,29 +26,21 @@ class AdminSettings extends Settings implements SettingsContract, SettingsSchema
 
     public bool $show_configurator_path_hints = false;
 
-    public bool $hide_info_banner = false;
-
     public bool $enable_import_export = true;
 
     public bool $show_resource_statistics = true;
 
     public bool $show_page_list_urls = true;
 
-    public bool $enable_activity_timeline = true;
-
     public bool $enable_header_navigation_tree = true;
 
-    public bool $enable_login_audit_user_bridge = true;
-
-    public bool $enable_publishing_studio_user_bridge = true;
-
-    public bool $enable_agent_bridge_user_bridge = true;
-
-    public bool $enable_security_access_user_bridge = true;
-
-    public bool $enable_content_ownership_user_bridge = true;
-
-    public bool $enable_support_actions_user_bridge = true;
+    /**
+     * Header items switched on or off site-wide, keyed by AdminHeaderItemEnum value or a package's
+     * HeaderMenuItem key. A key that is missing is on, so a new item shows until someone turns it off.
+     *
+     * @var array<string, bool>
+     */
+    public array $header_items = [];
 
     /** @var array<string, bool> */
     public array $enabled_widgets = [];
@@ -100,13 +92,18 @@ class AdminSettings extends Settings implements SettingsContract, SettingsSchema
     public static function defaultWidgetOrder(): array
     {
         return [
-            'status_strip' => 0,
-            'kpi_row' => 1,
-            'scheduled_publishing' => 2,
-            'approval_queue' => 3,
-            'top_pages' => 4,
-            'recent_changes' => 3,
-            'traffic_comparison' => 4,
+            // The work a person came to do leads the dashboard: what needs attention, approvals and
+            // their own drafts. They are not pinned, so they can still be moved.
+            'needs_attention' => 0,
+            'approvals' => 1,
+            'your_work' => 2,
+            'status_strip' => 3,
+            'kpi_row' => 4,
+            'scheduled_publishing' => 5,
+            'approval_queue' => 6,
+            'top_pages' => 7,
+            'recent_changes' => 6,
+            'traffic_comparison' => 7,
             'account' => 0,
             'filament_info' => 10,
             'list_pages' => 20,
@@ -135,6 +132,11 @@ class AdminSettings extends Settings implements SettingsContract, SettingsSchema
     public function isWidgetEnabled(string $settingsKey, bool $default = true): bool
     {
         return $this->enabled_widgets[$settingsKey] ?? $default;
+    }
+
+    public function showsHeaderItem(string $key): bool
+    {
+        return ($this->header_items[$key] ?? true) !== false;
     }
 
     public function sortOrderFor(string $settingsKey): int

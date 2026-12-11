@@ -152,14 +152,14 @@ it('cancels a scheduled unpublish via the cancelScheduledUnpublish action', func
     expect($page->fresh()->visible_until)->toBeNull();
 });
 
-it('schedules a future unpublish via the setExpiry action', function (): void {
+it('changes a scheduled unpublish date via the setExpiry action', function (): void {
     test()->actingAsAdmin();
-    $page = Page::factory()->create(['visible_from' => now()->subDay(), 'visible_until' => null]);
+    $page = Page::factory()->create(['visible_from' => now()->subDay(), 'visible_until' => now()->addDay()]);
     $when = now()->addWeek()->startOfMinute();
 
     panelFor($page)->callAction('setExpiry', ['unpublish_at' => $when->toDateTimeString()]);
 
-    expect($page->fresh()->visible_until?->isFuture())->toBeTrue();
+    expect($page->fresh()->visible_until?->equalTo($when))->toBeTrue();
 });
 
 it('hides every management action from a user who cannot update the page', function (): void {
@@ -175,12 +175,16 @@ it('hides every management action from a user who cannot update the page', funct
     panelFor($page)
         ->assertActionHidden('publishNow')
         ->assertActionHidden('unpublish')
-        ->assertActionHidden('revertToDraft');
+        ->assertActionHidden('revertToDraft')
+        ->assertActionHidden('scheduleUnpublish');
 });
 
 it('refreshes the existing panel when its parent saves and then publishes from the panel without a reload', function (): void {
     test()->actingAsAdmin();
     $site = Site::factory()->hasSiteDomains()->create();
+    // A site whose default language has a domain, so the publishing readiness report finds no blocker.
+    $site->update(['language_id' => $site->siteDomains->first()->language_id]);
+
     $page = Page::factory()->site($site)->home()->create([
         'visible_from' => PagePublishSentinel::draftValue(),
         'visible_until' => null,
@@ -195,9 +199,9 @@ it('refreshes the existing panel when its parent saves and then publishes from t
     $panel = panelFor($page);
     $componentId = $panel->instance()->getId();
     expect($panel->instance()->viewData->isDraft())->toBeTrue();
-    $panel->assertSee(__('capell-admin::publish_panel.readiness_ready'))
-        ->assertSee(__('capell-admin::publish_panel.summary_not_live'))
-        ->assertSee(__('capell-admin::publish_panel.check_live_not_verified'));
+    $panel->assertDontSeeHtml('data-publish-blockers')
+        ->assertDontSee('Ready to publish')
+        ->assertSee(__('capell-admin::publish_panel.summary_not_live'));
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->call('save')
@@ -206,7 +210,7 @@ it('refreshes the existing panel when its parent saves and then publishes from t
 
     expect($page->refresh()->publishVisibilityState()->value)->toBe('draft');
     $panel->dispatch('page-editor-saved', pageId: (int) $page->getKey())
-        ->assertSee(__('capell-admin::publish_panel.readiness_ready'))
+        ->assertDontSeeHtml('data-publish-blockers')
         ->callAction('publishNow')
         ->assertDontSeeHtml('data-publish-summary')
         ->assertSee(__('capell-admin::publish_panel.published_label'))
@@ -260,14 +264,15 @@ it('ignores a save event belonging to another page', function (): void {
         ->and($component->readiness)->toBe($readiness);
 });
 
-it('shows an unknown publication date honestly for an immediately published or expired page', function (bool $expired): void {
+it('leaves out the Last published row when no publication date was recorded', function (bool $expired): void {
     test()->actingAsAdmin();
     $page = Page::factory()->create([
         'visible_from' => null,
         'visible_until' => $expired ? now()->subDay() : null,
     ]);
     $panel = panelFor($page)
-        ->assertSee('Date not recorded')
+        ->assertDontSee('Last published')
+        ->assertDontSee('Date not recorded')
         ->assertDontSee('Not published yet');
 
     expect($panel->instance()->viewData->publishedAt)->toBeNull()
@@ -308,6 +313,7 @@ it('retains the recorded publication date for a dated live page', function (): v
     $page = Page::factory()->create(['visible_from' => $publishedAt, 'visible_until' => null]);
 
     panelFor($page)
+        ->assertSee('Last published')
         ->assertSee($publishedAt->translatedFormat('j M Y, H:i'))
         ->assertDontSee('Date not recorded')
         ->assertDontSee('Not published yet');
@@ -431,9 +437,12 @@ it('names each publishing blocker and explains the next step', function (): void
         ->assertSee(__('capell-admin::publish_panel.blocker_next_url_active_missing'));
 });
 
-it('reports basic checks separately from the publication lifecycle', function (bool $scheduled): void {
+it('says nothing about publishing checks when they pass', function (bool $scheduled): void {
     test()->actingAsAdmin();
     $site = Site::factory()->hasSiteDomains()->create();
+    // A site whose default language has a domain, so the publishing readiness report finds no blocker.
+    $site->update(['language_id' => $site->siteDomains->first()->language_id]);
+
     $page = Page::factory()->site($site)->home()->create([
         'visible_from' => $scheduled ? now()->addDay() : PagePublishSentinel::draftValue(),
         'visible_until' => null,
@@ -446,16 +455,76 @@ it('reports basic checks separately from the publication lifecycle', function (b
     expect($panel->instance()->readiness->blockingCheckIds)->toBe([])
         ->and($panel->instance()->readiness->publicEligible)->toBeFalse()
         ->and($panel->instance()->viewData->status)->toBe($scheduled ? PublishPanelStatusEnum::scheduled : PublishPanelStatusEnum::draft);
-    $panel->assertSee(__('capell-admin::publish_panel.readiness_ready'))
-        ->assertDontSee(trans_choice('capell-admin::publish_panel.readiness_to_fix', 1, ['count' => 1]));
+    $panel->assertDontSeeHtml('data-publish-blockers')
+        ->assertDontSeeHtml('data-publish-checks')
+        ->assertDontSee('Ready to publish')
+        ->assertDontSee('Not checked yet')
+        ->assertDontSee('Page type chosen');
 })->with([false, true]);
 
-it('links to the page Version history drawer from the panel', function (): void {
+it('lists an expired publish window as a blocker and says how to fix it', function (): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->create(['visible_from' => now()->subWeek(), 'visible_until' => now()->subDay()]);
+
+    panelFor($page)
+        ->assertSeeHtml('data-publish-blockers')
+        ->assertSee(__('capell-admin::reports.publishing_readiness_expired_title'))
+        ->assertSee('Publish it again with Publish now.')
+        ->assertActionVisible('publishNow');
+});
+
+it('links to the page History drawer from the panel', function (): void {
     test()->actingAsAdmin();
     $page = Page::factory()->create(['visible_from' => now()->subDay(), 'visible_until' => null]);
 
     panelFor($page)
         ->assertSee(__('capell-admin::event-sourcing.version_history'))
         ->assertSeeHtml('data-version-history-link')
-        ->assertSeeHtml("\$dispatch('open-version-history')");
+        ->assertSeeHtml('data-capell-content-lock-exempt')
+        ->assertSeeHtml("\$wire.dispatch('open-version-history')");
+});
+
+it('shows the History link is working until the drawer opens, and refuses a second click meanwhile', function (): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->create(['visible_from' => now()->subDay(), 'visible_until' => null]);
+
+    panelFor($page)
+        ->assertSeeHtml('data-version-history-opening')
+        ->assertSee(__('capell-admin::event-sourcing.version_history_opening'))
+        ->assertSeeHtml('x-on:x-modal-opened.document="opening = false; clearTimeout(timer)"')
+        ->assertSeeHtml('x-bind:disabled="opening"')
+        ->assertSeeHtml('if (opening) return; opening = true;');
+});
+
+it('shows Unpublishes on only when a real unpublish date is set', function (bool $scheduledPublish): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->create([
+        'visible_from' => $scheduledPublish ? now()->addDay() : now()->subDay(),
+        'visible_until' => null,
+    ]);
+
+    panelFor($page)
+        ->assertDontSee(__('capell-admin::publish_panel.expires'))
+        ->assertDontSee('Never')
+        ->assertActionHidden('setExpiry')
+        ->assertActionVisible('scheduleUnpublish');
+
+    $unpublishAt = now()->addDays(3)->startOfMinute();
+    $page->update(['visible_until' => $unpublishAt]);
+
+    panelFor($page->refresh())
+        ->assertSee(__('capell-admin::publish_panel.expires'))
+        ->assertSee($unpublishAt->translatedFormat('j M Y, H:i'))
+        ->assertActionVisible('setExpiry')
+        ->assertActionHidden('scheduleUnpublish');
+})->with(['live' => false, 'scheduled' => true]);
+
+it('schedules an unpublish date from the footer menu when none is set', function (): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->create(['visible_from' => now()->subDay(), 'visible_until' => null]);
+    $when = now()->addDays(2)->startOfMinute();
+
+    panelFor($page)->callAction('scheduleUnpublish', ['unpublish_at' => $when->toDateTimeString()]);
+
+    expect($page->refresh()->visible_until?->equalTo($when))->toBeTrue();
 });

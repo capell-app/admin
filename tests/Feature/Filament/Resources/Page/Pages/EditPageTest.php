@@ -20,8 +20,6 @@ use Capell\Admin\Filament\RelationManagers\EventSourcedHistoryRelationManager;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Admin\Filament\Resources\Pages\RelationManagers\ChildrenRelationManager;
-use Capell\Admin\Filament\Resources\Pages\RelationManagers\SiblingsRelationManager;
-use Capell\Admin\Filament\Resources\Pages\RelationManagers\UrlsRelationManager;
 use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Support\AdminZoneRegistry;
 use Capell\Admin\Support\Filament\FilamentPanels;
@@ -52,6 +50,7 @@ use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Illuminate\Contracts\Support\Htmlable;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Gate;
@@ -224,36 +223,14 @@ it('enables Filament unsaved changes alerts for admin editing', function (): voi
     expect(FilamentPanels::get('admin')->hasUnsavedChangesAlerts())->toBeTrue();
 });
 
-it('keeps only the Sub-pages tab on the page editor, and only when the page has sub-pages', function (): void {
+it('offers Add sub-page in the empty Sub-pages table, opening the editor create action under this page', function (): void {
     $page = Page::factory()->createOne();
 
-    $component = Livewire::test(EditPage::class, [
-        'record' => $page->getRouteKey(),
-    ])->instance();
-
-    assert($component instanceof EditPage);
-
-    expect($component->getRelationManagers())
-        ->not->toContain(ActivityHistoryRelationManager::class)
-        ->not->toContain(EventSourcedHistoryRelationManager::class)
-        ->not->toContain(UrlsRelationManager::class)
-        ->not->toContain(SiblingsRelationManager::class)
-        ->not->toContain(ChildrenRelationManager::class);
-
-    Page::factory()->parent($page)->createOne();
-
-    $component = Livewire::test(EditPage::class, [
-        'record' => $page->getRouteKey(),
-    ])->instance();
-
-    assert($component instanceof EditPage);
-
-    expect(array_values(array_filter(
-        $component->getRelationManagers(),
-        static fn (mixed $relationManager): bool => $relationManager === ChildrenRelationManager::class,
-    )))->toHaveCount(1)
-        ->and(ChildrenRelationManager::getTitle($page, EditPage::class))->toBe(__('capell-admin::tab.children'))
-        ->and(__('capell-admin::tab.children'))->toBe('Sub-pages');
+    Livewire::test(ChildrenRelationManager::class, ['ownerRecord' => $page, 'pageClass' => EditPage::class])
+        ->assertSuccessful()
+        ->assertSee(__('capell-admin::generic.no_child_pages'))
+        ->assertSee(__('capell-admin::button.add_sub_page'))
+        ->assertSeeHtml("mountAction('create', { parent_id: " . $page->getKey() . ' })');
 });
 
 it('renders the typed Blocks page-body editor for a page-level content structure override', function (): void {
@@ -432,7 +409,7 @@ it('shows the draft preview action only for pending pages', function (): void {
         ->assertActionHidden('previewDraftPage');
 });
 
-it('labels the primary button Save changes on a live page and warns that visitors see it at once', function (): void {
+it('labels the primary button Publish on a live page, with no Save version and no tooltip covering the top bar', function (): void {
     $page = Page::factory()->createOne([
         'visible_from' => now()->subDay(),
         'visible_until' => null,
@@ -442,10 +419,10 @@ it('labels the primary button Save changes on a live page and warns that visitor
         'record' => $page->getRouteKey(),
     ])
         ->assertActionVisible('save')
-        ->assertActionHasLabel('save', __('capell-admin::button.save_changes'))
+        ->assertActionHasLabel('save', __('capell-admin::button.publish'))
         ->assertActionHidden('saveDraft');
 
-    expect($livewire->instance()->getAction('save')?->getTooltip())->toBe(__('capell-admin::button.save_changes_tooltip'));
+    expect($livewire->instance()->getAction('save')?->getTooltip())->toBeNull();
 });
 
 it('labels the primary button Publish only on a draft page', function (): void {
@@ -462,7 +439,7 @@ it('labels the primary button Publish only on a draft page', function (): void {
         ->assertActionVisible('saveDraft');
 });
 
-it('saves a scheduled or expired page with Save changes and leaves its schedule and expiry alone', function (array $dates): void {
+it('saves a scheduled or expired page with Publish and leaves its schedule and expiry alone', function (array $dates): void {
     $page = Page::factory()->withTranslations()->createOne($dates);
     $visibleFrom = $page->visible_from?->toDateTimeString();
     $visibleUntil = $page->visible_until?->toDateTimeString();
@@ -471,7 +448,7 @@ it('saves a scheduled or expired page with Save changes and leaves its schedule 
         'record' => $page->getRouteKey(),
     ])
         ->assertActionVisible('save')
-        ->assertActionHasLabel('save', __('capell-admin::button.save_changes'))
+        ->assertActionHasLabel('save', __('capell-admin::button.publish'))
         ->assertActionHidden('saveDraft')
         ->fillForm(['name' => 'Edited without publishing'])
         ->callAction('save')
@@ -502,7 +479,7 @@ it('acquires a content lock when an editor opens a page', function (): void {
         ->assertSee('data-capell-content-lock-heartbeat', false)
         ->assertSee(__('capell-admin::scratch_drafts.local_available'))
         ->assertSee(__('capell-admin::message.content_lock_read_only'))
-        ->assertSee(__('capell-admin::button.request_content_lock_takeover'));
+        ->assertSee(__('capell-admin::button.take_over_content_lock'));
 
     Livewire::test(EditPage::class, [
         'record' => $page->getRouteKey(),
@@ -553,7 +530,8 @@ it('does not take over another editor page content lock from the heartbeat endpo
 
     post(route('capell-admin.api.pages.content-lock.heartbeat', ['page' => $page]))
         ->assertConflict()
-        ->assertJsonPath('message', __('capell-admin::message.content_lock_conflict'));
+        ->assertJsonPath('message', __('capell-admin::message.content_lock_conflict'))
+        ->assertJsonPath('holder', $owner->name);
 
     expect(ContentLock::query()->sole()->user_id)->toBe($owner->getKey());
 
@@ -616,9 +594,10 @@ it('warns and blocks saves while another editor has an active page lock', functi
         'record' => $page->getRouteKey(),
     ])
         ->assertSuccessful()
-        ->assertNotified(__('capell-admin::message.content_lock_active', ['name' => 'Ben']))
-        ->assertSee(__('capell-admin::message.content_lock_read_only'))
-        ->assertSee(__('capell-admin::button.request_content_lock_takeover'));
+        ->assertNotNotified(__('capell-admin::message.content_lock_active', ['name' => 'Ben']))
+        ->assertSee(__('capell-admin::message.content_lock_held_by', ['name' => 'Ben']))
+        ->assertDontSee(__('capell-admin::message.content_lock_read_only'))
+        ->assertSee(__('capell-admin::button.take_over_content_lock'));
 
     FilamentNotificationSnapshots::pull();
 
@@ -785,7 +764,7 @@ it('groups the contributed sitemap action and omits contributed block conversion
     expect($nestedNames)->toContain('sitemap');
 });
 
-it('hides the publishing revisions link in the Version history drawer when there are none', function (): void {
+it('hides the publishing revisions link in the History drawer when there are none', function (): void {
     Route::get('/admin/pages/{record}/history', fn (): string => '')
         ->name('filament.admin.resources.pages.history');
 
@@ -813,7 +792,7 @@ it('hides the publishing revisions link in the Version history drawer when there
     $livewire->assertActionHidden([EditPage::VERSION_HISTORY_ACTION, 'revisions']);
 });
 
-it('shows the publishing revisions link in the Version history drawer when a revision exists', function (): void {
+it('shows the publishing revisions link in the History drawer when a revision exists', function (): void {
     Route::get('/admin/pages/{record}/history', fn (): string => '')
         ->name('filament.admin.resources.pages.history');
 
@@ -836,7 +815,7 @@ it('shows the publishing revisions link in the Version history drawer when a rev
 
     throw_unless($component instanceof EditPage, RuntimeException::class, 'Expected EditPage Livewire component instance.');
 
-    // The old Revisions entry under More is folded into Version history.
+    // The old Revisions entry under More is folded into History.
     expect(flatHeaderActionNames($component))->not->toContain('revisions')
         ->toContain(EditPage::VERSION_HISTORY_ACTION);
 
@@ -937,8 +916,7 @@ it('can edit database-backed page fields from the admin form', function (): void
                 ->and((int) $state['site_id'])->toBe($site->getKey())
                 ->and((int) $state['parent_id'])->toBe($parent->getKey())
                 ->and((int) $state['blueprint_id'])->toBe($type->getKey())
-                ->and((int) $state['layout_id'])->toBe($layout->getKey())
-                ->and($state['order'])->toBe(4.0);
+                ->and((int) $state['layout_id'])->toBe($layout->getKey());
 
             return [];
         })
@@ -947,7 +925,6 @@ it('can edit database-backed page fields from the admin form', function (): void
             'parent_id' => null,
             'blueprint_id' => $newType->getKey(),
             'layout_id' => $newLayout->getKey(),
-            'order' => 9,
         ])
         ->call('save')
         ->assertHasNoFormErrors();
@@ -959,7 +936,8 @@ it('can edit database-backed page fields from the admin form', function (): void
         ->parent_id->toBeNull()
         ->blueprint_id->toBe($newType->getKey())
         ->layout_id->toBe($newLayout->getKey())
-        ->order->toBe(9)
+        // Page order is set where pages are listed; the editor keeps it.
+        ->order->toBe(4)
         // Hero settings saved earlier (by the hero package or an import) survive a save without it.
         ->meta->toMatchArray([
             'show_hero' => true,
@@ -1705,7 +1683,7 @@ it('default content block uses a simplified content-only schema', function (): v
         ->and(array_filter($componentNames, fn (string $name): bool => str_starts_with($name, '__capell')))->toBe([]);
 });
 
-it('can convert content blocks back to html from the content editor hint action', function (): void {
+it('can convert content blocks back to html from the More menu, not from a link on the content field', function (): void {
     $language = Language::factory()->createOne();
     $type = Blueprint::factory()->page()->contentStructure(ContentStructure::Blocks)->create();
     $page = Page::factory()->recycle($language)->type($type)->create();
@@ -1722,13 +1700,20 @@ it('can convert content blocks back to html from the content editor hint action'
             : (array) json_decode((string) $translation->content, true),
     );
 
-    $component = Livewire::test(EditPage::class, [
-        'record' => $page->getRouteKey(),
-    ])
-        ->callFormComponentAction(
-            sprintf('translations.record-%d.content', $translation->getKey()),
-            'convertContentToHtml',
-        )
+    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()]);
+    $header = collect($editor->instance()->getCachedHeaderActions());
+    $builder = expectPresent($editor->instance()->form->getComponent(
+        fn (mixed $component): bool => $component instanceof ContentBuilder,
+    ));
+    assert($builder instanceof ContentBuilder);
+
+    expect(collect($builder->getHintActions())->map->getName()->all())->not->toContain('convertContentToHtml')
+        ->and($header->reject(fn (object $action): bool => $action instanceof ActionGroup)->map->getName()->all())->not->toContain('convertContentToHtml')
+        ->and($header->whereInstanceOf(ActionGroup::class)->flatMap(fn (ActionGroup $group): array => array_keys($group->getFlatActions()))->all())->toContain('convertContentToHtml');
+
+    $component = $editor
+        ->assertActionVisible('convertContentToHtml')
+        ->callAction('convertContentToHtml')
         ->assertNotified(__('capell-admin::message.content_structure_updated'));
 
     expect($page->refresh()->content_structure)->toBe(ContentStructure::Html);
@@ -1737,6 +1722,16 @@ it('can convert content blocks back to html from the content editor hint action'
     $document = data_get($component->instance()->data, sprintf('translations.record-%d.content', $translation->getKey()));
     expect($document)->toBeArray()->toHaveKey('type', 'doc')
         ->and(trim(strip_tags(RichContentRenderer::make($document)->toHtml())))->toBe(trim(strip_tags($content)));
+});
+
+it('offers Edit as HTML only for a page built from blocks', function (): void {
+    $page = Page::factory()
+        ->type(Blueprint::factory()->page()->contentStructure(ContentStructure::Html)->create())
+        ->withTranslations()
+        ->create();
+
+    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
+        ->assertActionHidden('convertContentToHtml');
 });
 
 it('can edit page type and handle updated the content data changing to builder', function (): void {
@@ -2053,7 +2048,7 @@ it('refuses a scratch draft whose blocks an HTML editor cannot hold and leaves t
         ->and(data_get($component->instance()->data, $path))->toBe(data_get($before, $path));
 });
 
-it('opens the Version history drawer from ?action=versionHistory on the edit page', function (): void {
+it('opens the History drawer from ?action=versionHistory on the edit page', function (): void {
     $page = Page::factory()->withTranslations()->createOne();
     $page->load(['translations', 'pageUrls']);
     $page->save();
@@ -2069,7 +2064,7 @@ it('opens the Version history drawer from ?action=versionHistory on the edit pag
         ->assertSeeLivewire(EventSourcedHistoryRelationManager::class);
 });
 
-it('opens the Version history drawer when the publish panel asks for it', function (): void {
+it('opens the History drawer when the publish panel asks for it', function (): void {
     $page = Page::factory()->withTranslations()->createOne();
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
@@ -2078,6 +2073,84 @@ it('opens the Version history drawer when the publish panel asks for it', functi
         ->assertActionMounted(EditPage::VERSION_HISTORY_ACTION)
         ->assertSee(__('capell-admin::event-sourcing.version_history'))
         ->assertSeeLivewire(EventSourcedHistoryRelationManager::class);
+});
+
+/** Renders the page editor's History drawer content, children included. */
+function historyDrawerHtml(Page $page): string
+{
+    $component = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])->instance();
+    assert($component instanceof EditPage);
+
+    $content = $component->getAction(EditPage::VERSION_HISTORY_ACTION)?->getModalContent();
+    throw_unless($content instanceof View, RuntimeException::class, 'Expected the History drawer content view.');
+
+    return $content->render();
+}
+
+function livewireNameMarker(string $class): string
+{
+    return trim(htmlspecialchars(json_encode(['name' => resolve('livewire.factory')->resolveComponentName($class)], JSON_THROW_ON_ERROR)), '{}');
+}
+
+it('lists the page activity in the History drawer, below its versions', function (): void {
+    $page = Page::factory()->withTranslations()->createOne();
+
+    activity()
+        ->performedOn($page)
+        ->event('updated')
+        ->log('History drawer activity line');
+
+    $html = historyDrawerHtml($page);
+    $versionsAt = strpos($html, livewireNameMarker(EventSourcedHistoryRelationManager::class));
+    $activityAt = strpos($html, livewireNameMarker(ActivityHistoryRelationManager::class));
+
+    expect($versionsAt)->toBeInt()
+        ->and($activityAt)->toBeInt()
+        ->and((int) $versionsAt)->toBeLessThan((int) $activityAt)
+        ->and($html)->toContain('History drawer activity line');
+});
+
+it("shows a site editor with the activity permission this page's activity and nothing from another site", function (): void {
+    foreach (['View:Page', 'Update:Page', 'ViewAny:Activity'] as $permission) {
+        Permission::findOrCreate($permission);
+    }
+
+    $page = Page::factory()->withTranslations()->createOne();
+    $otherSitePage = Page::factory()->withTranslations()->createOne();
+
+    expect($otherSitePage->site_id)->not->toBe($page->site_id);
+
+    activity()->performedOn($page)->event('updated')->log('Activity on this site');
+    activity()->performedOn($otherSitePage)->event('updated')->log('Activity on another site');
+
+    $user = test()->createUserWithPermission(['View:Page', 'Update:Page', 'ViewAny:Activity']);
+    $user->assignedSiteIds = collect([$page->site_id]);
+
+    test()->actingAs($user);
+
+    expect(historyDrawerHtml($page))->toContain(livewireNameMarker(ActivityHistoryRelationManager::class))
+        ->toContain('Activity on this site')
+        ->not->toContain('Activity on another site');
+
+    // The drawer's list is scoped to the editor's sites, not only to its own page.
+    Livewire::test(ActivityHistoryRelationManager::class, ['ownerRecord' => $otherSitePage, 'pageClass' => EditPage::class, 'inEditorDrawer' => true])
+        ->assertSuccessful()
+        ->assertCountTableRecords(0);
+});
+
+it('leaves activity out of the History drawer for an editor who cannot view activity', function (): void {
+    foreach (['View:Page', 'Update:Page'] as $permission) {
+        Permission::findOrCreate($permission);
+    }
+
+    $page = Page::factory()->withTranslations()->createOne();
+    $user = test()->createUserWithPermission(['View:Page', 'Update:Page']);
+    $user->assignedSiteIds = collect([$page->site_id]);
+
+    test()->actingAs($user);
+
+    expect(historyDrawerHtml($page))->toContain(livewireNameMarker(EventSourcedHistoryRelationManager::class))
+        ->not->toContain(livewireNameMarker(ActivityHistoryRelationManager::class));
 });
 
 it('shows the accessible page address and groups secondary actions under More', function (): void {
@@ -2116,4 +2189,14 @@ it('shows the accessible page address and groups secondary actions under More', 
             ->and($action->getTooltip())->toBe(__($description))
             ->and($action->getModalDescription())->toBe(__($description));
     }
+});
+
+it('marks the page editor so its phone layout pins Save and the other header actions to the bottom', function (): void {
+    $page = Page::factory()->createOne();
+
+    $html = get(PageResource::getUrl('edit', ['record' => $page]))
+        ->assertSuccessful()
+        ->getContent();
+
+    expect(preg_match('/<div[^>]*class="[^"]*\bfi-page\b[^"]*\bcapell-page-editor\b/', (string) $html))->toBe(1);
 });

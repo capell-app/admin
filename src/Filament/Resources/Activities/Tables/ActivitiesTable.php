@@ -11,31 +11,48 @@ use Capell\Admin\Data\Activity\ActivityChangedFieldData;
 use Capell\Admin\Data\Activity\ActivityChangeSetData;
 use Capell\Admin\Data\Activity\ActivityRevertResultData;
 use Capell\Admin\Enums\CapellPermission;
+use Capell\Admin\Filament\ListKit\ListKit;
 use Capell\Admin\Support\Activity\ActivityChangeDetailsPresenter;
 use Capell\Admin\Support\Activity\ActivityPageAccess;
+use Capell\Admin\Support\Activity\DefaultActivityDecorator;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Notifications\Notification;
 use Filament\Support\Enums\Width;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Activity;
 
 final class ActivitiesTable
 {
-    public static function configure(Table $table): Table
+    public const string SOURCE_PEOPLE = 'people';
+
+    public const string SOURCE_SYSTEM = 'system';
+
+    /**
+     * One record's list, such as the page editor's History drawer, leaves out what only the
+     * whole Activity screen needs: the subject column, the subject, person and event filters,
+     * deleting entries, and reverting, which there would bypass the open editor's reload.
+     */
+    public static function configure(Table $table, bool $forOneRecord = false): Table
     {
-        return $table
+        return ListKit::collapsibleFilters($table)
             ->columns([
                 TextColumn::make('description')
                     ->label(__('capell-admin::dashboard.activity_change'))
                     ->formatStateUsing(fn (Activity $record): string => self::changeSet($record)->summary)
                     ->searchable(),
                 TextColumn::make('subject_type')
+                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.subject'))
                     ->formatStateUsing(fn (Activity $record): string => self::resourceLabel($record))
                     ->url(fn (Activity $record): ?string => self::changeSet($record)->resource?->url)
@@ -47,6 +64,7 @@ final class ActivitiesTable
                     ->searchable(),
                 TextColumn::make('event')
                     ->label(__('capell-admin::activity.event'))
+                    ->formatStateUsing(fn (?string $state): ?string => DefaultActivityDecorator::eventLabel($state) ?? $state)
                     ->badge()
                     ->toggleable(),
                 TextColumn::make('created_at')
@@ -56,7 +74,41 @@ final class ActivitiesTable
                     ->sortable(),
             ])
             ->filters([
+                // People first: the system's own entries stay out of the list until asked for.
+                SelectFilter::make('source')
+                    ->label(__('capell-admin::activity.source'))
+                    ->options([
+                        self::SOURCE_PEOPLE => __('capell-admin::activity.source_people'),
+                        self::SOURCE_SYSTEM => __('capell-admin::activity.tiles.system'),
+                    ])
+                    ->default(self::SOURCE_PEOPLE)
+                    ->selectablePlaceholder(true)
+                    ->placeholder(__('capell-admin::activity.source_all'))
+                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
+                        self::SOURCE_PEOPLE => self::wherePeople($query),
+                        self::SOURCE_SYSTEM => self::whereSystem($query),
+                        default => $query,
+                    }),
+                SelectFilter::make('person')
+                    ->hidden($forOneRecord)
+                    ->label(__('capell-admin::activity.person'))
+                    ->options(fn (): array => self::personOptions())
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->where($query->qualifyColumn('causer_id'), $data['value'])
+                        : $query),
+                SelectFilter::make('area')
+                    ->hidden($forOneRecord)
+                    ->label(__('capell-admin::activity.area'))
+                    ->options(fn (): array => self::areaOptions())
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->where($query->qualifyColumn('subject_type'), $data['value'])
+                        : $query),
+                Filter::make('today')
+                    ->label(__('capell-admin::activity.tiles.today'))
+                    ->toggle()
+                    ->query(fn (Builder $query): Builder => self::whereToday($query)),
                 SelectFilter::make('event')
+                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.event'))
                     ->options(fn (): array => SiteAccess::current()->query(Activity::class)
                         ->whereNotNull('event')
@@ -66,16 +118,58 @@ final class ActivitiesTable
                         ->all()),
             ])
             ->recordActions([
-                self::viewDetailsAction(),
-                self::deleteActivityAction(),
+                self::viewDetailsAction($forOneRecord),
+                self::deleteActivityAction()->hidden($forOneRecord),
             ])
             ->defaultSort('created_at', 'desc')
-            ->emptyStateHeading(__('capell-admin::activity.no_activities'))
-            ->emptyStateDescription(__('capell-admin::activity.no_activities_description'))
-            ->emptyStateIcon('heroicon-o-clock');
+            ->emptyStateHeading(__('capell-admin::activity.no_activities'));
     }
 
-    public static function viewDetailsAction(): Action
+    /**
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return Builder<TModel>
+     */
+    public static function whereToday(Builder $query): Builder
+    {
+        return $query->where($query->qualifyColumn('created_at'), '>=', today());
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return Builder<TModel>
+     */
+    public static function whereMine(Builder $query): Builder
+    {
+        return $query->where($query->qualifyColumn('causer_id'), auth()->id());
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return Builder<TModel>
+     */
+    public static function whereSystem(Builder $query): Builder
+    {
+        return $query->whereNull($query->qualifyColumn('causer_id'));
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return Builder<TModel>
+     */
+    public static function wherePeople(Builder $query): Builder
+    {
+        return $query->whereNotNull($query->qualifyColumn('causer_id'));
+    }
+
+    public static function viewDetailsAction(bool $forOneRecord = false): Action
     {
         /** @var view-string $activityDetailsView */
         $activityDetailsView = 'capell-admin::activity.details';
@@ -97,7 +191,7 @@ final class ActivitiesTable
                     'fieldDiffs' => resolve(ActivityChangeDetailsPresenter::class)->fields($changeSet),
                 ])->render());
             })
-            ->modalFooterActions(fn (Activity $record): array => self::modalFooterActions($record));
+            ->modalFooterActions(fn (Activity $record): array => $forOneRecord ? [] : self::modalFooterActions($record));
     }
 
     public static function deleteActivityAction(): Action
@@ -118,6 +212,34 @@ final class ActivitiesTable
                     ->success()
                     ->send();
             });
+    }
+
+    /** @return array<string, string> */
+    private static function personOptions(): array
+    {
+        $userModel = config('auth.providers.users.model');
+
+        if (! is_string($userModel) || ! is_subclass_of($userModel, Model::class)) {
+            return [];
+        }
+
+        $ids = SiteAccess::current()->query(Activity::class)->whereNotNull('causer_id')->distinct()->pluck('causer_id');
+
+        return $userModel::query()->whereKey($ids)->orderBy('name')->pluck('name', (new $userModel)->getKeyName())->all();
+    }
+
+    /** @return array<string, string> */
+    private static function areaOptions(): array
+    {
+        $types = SiteAccess::current()->query(Activity::class)->whereNotNull('subject_type')->distinct()->orderBy('subject_type')->pluck('subject_type');
+        $options = [];
+
+        foreach ($types as $type) {
+            $class = Relation::getMorphedModel((string) $type) ?? (string) $type;
+            $options[(string) $type] = Str::headline(class_basename($class));
+        }
+
+        return $options;
     }
 
     /**

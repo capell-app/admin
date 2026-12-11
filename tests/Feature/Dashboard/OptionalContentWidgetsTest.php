@@ -8,7 +8,9 @@ use Capell\Admin\Data\Dashboard\DashboardRecentlyUpdatedItemData;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Widgets\Dashboard\WorkFirst\ContentStatusWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\WorkFirst\RecentlyUpdatedWidget;
+use Capell\Core\EventSourcing\Enums\PageVersionSource;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageRevision;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
@@ -31,9 +33,29 @@ it('counts and lists only pages within the selected site', function (): void {
         ->and($items[0]->siteName)->toBe($site->name)->and($data->total)->toBe(1);
 });
 
+it('names a change no person made the way version history does, not "Unknown editor"', function (): void {
+    // Catches: seeded pages listed as "Updated by Unknown editor" while their history credits "Seed or import".
+    $site = Site::factory()->createOne();
+    $seeded = Page::factory()->createOne(['site_id' => $site->id, 'name' => 'Seeded page']);
+    $console = Page::factory()->createOne(['site_id' => $site->id, 'name' => 'Console page']);
+    Page::query()->whereKey([$seeded->id, $console->id])->update(['updated_by' => null]);
+    PageRevision::query()->create(['page_uuid' => $seeded->uuid, 'version' => 1, 'summary' => 'Seeded', 'is_rollback' => false, 'source' => PageVersionSource::Import->value, 'occurred_at' => now()]);
+    // The console page was seeded, then saved outside the admin: only its latest version counts.
+    PageRevision::query()->create(['page_uuid' => $console->uuid, 'version' => 1, 'summary' => 'Seeded', 'is_rollback' => false, 'source' => PageVersionSource::Import->value, 'occurred_at' => now()]);
+    PageRevision::query()->create(['page_uuid' => $console->uuid, 'version' => 2, 'summary' => 'Saved', 'is_rollback' => false, 'source' => PageVersionSource::Edit->value, 'occurred_at' => now()]);
+    test()->actingAsAdmin();
+
+    $editors = collect(resolve(BuildRecentlyUpdatedAction::class)->handle(test()->authenticatedUser(), $site->id, null, 5)->items)
+        ->mapWithKeys(static fn (DashboardRecentlyUpdatedItemData $item): array => [$item->title => $item->editor])
+        ->all();
+
+    expect($editors)->toHaveCount(2)
+        ->and($editors['Seeded page'] ?? null)->toBe('Seed or import')
+        ->and($editors['Console page'] ?? null)->toBe('System');
+});
+
 it('disables optional widget requests when switched off', function (): void {
     test()->actingAsAdmin();
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     config()->set('capell-admin.dashboard.work_first.widgets', ['content_status' => false, 'recently_updated' => false]);
     expect(ContentStatusWidget::canView())->toBeFalse()->and(RecentlyUpdatedWidget::canView())->toBeFalse()
         ->and((new ContentStatusWidget)->counts())->toBe([])->and((new RecentlyUpdatedWidget)->data()->items)->toBe([]);
@@ -42,7 +64,6 @@ it('disables optional widget requests when switched off', function (): void {
 it('offers optional content widgets without adding them to the default layout', function (): void {
     test()->actingAsAdmin();
     Site::factory()->createOne();
-    config()->set('capell-admin.dashboard.work_first.enabled', true);
     $dashboard = new CapellDashboard;
     $items = new ReflectionMethod($dashboard, 'layoutFormState')->invoke($dashboard);
     $byKey = collect($items)->keyBy('key');

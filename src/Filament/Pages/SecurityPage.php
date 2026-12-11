@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Pages;
 
 use BackedEnum;
-use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Capell\Admin\Enums\NavigationGroupEnum;
+use Capell\Admin\Filament\Concerns\HasCapellPageShield;
+use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Admin\Support\Security\SecurityLabels;
 use Capell\Core\Actions\Security\ApplyApprovedSecurityRemediationsAction;
 use Capell\Core\Actions\Security\ApproveSecurityRemediationAction;
@@ -44,7 +45,7 @@ use Override;
 
 final class SecurityPage extends Page implements HasTable
 {
-    use HasPageShield;
+    use HasCapellPageShield;
     use InteractsWithTable;
 
     public const string MANAGE_PERMISSION = 'Manage:SecurityPage';
@@ -54,6 +55,10 @@ final class SecurityPage extends Page implements HasTable
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedShieldCheck;
 
     protected static ?string $slug = 'security';
+
+    // Security lives on the Site health screen, which links here only when there is something to act on.
+    // Declared here, not inherited, so the page stays hidden whatever the shared Filament flag says.
+    protected static bool $shouldRegisterNavigation = false;
 
     protected string $view = 'capell-admin::filament.pages.security';
 
@@ -75,7 +80,7 @@ final class SecurityPage extends Page implements HasTable
     #[Override]
     public static function canAccess(): bool
     {
-        return Filament::auth()->user()?->can('View:SecurityPage') ?? false;
+        return CapellAbility::allowsFor(Filament::auth()->user(), 'View:SecurityPage');
     }
 
     public static function canManage(): bool
@@ -85,7 +90,7 @@ final class SecurityPage extends Page implements HasTable
             return false;
         }
 
-        return $user->can('View:SecurityPage') && $user->can(self::MANAGE_PERMISSION);
+        return CapellAbility::allowsFor($user, 'View:SecurityPage') && CapellAbility::allowsFor($user, self::MANAGE_PERMISSION);
     }
 
     #[Override]
@@ -221,7 +226,7 @@ final class SecurityPage extends Page implements HasTable
                         ->status($result->failures === [] ? 'success' : 'warning')->send();
                 }),
             Action::make('fixApproved')->label(__('capell-admin::security.fix_approved'))->disabled(! self::canManage())
-                ->requiresConfirmation()->action(fn () => $this->applyFix()),
+                ->requiresConfirmation()->modalDescription(__('capell-admin::security.fix_approved_description'))->action(fn () => $this->applyFix()),
         ];
     }
 

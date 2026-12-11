@@ -11,6 +11,7 @@ use Capell\Admin\Enums\DashboardAnalyticsAvailabilityEnum;
 use Capell\Admin\Filament\Concerns\GatedByRoleAndSettings;
 use Capell\Admin\Filament\Concerns\HasAnalyticsDashboardPeriod;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
+use Capell\Admin\Filament\Concerns\HasDashboardSkeleton;
 use Capell\Admin\Support\Dashboard\AdminDashboardDataRequestCache;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
@@ -22,9 +23,10 @@ final class AnalyticsOverviewFilamentWidget extends StatsOverviewWidget implemen
     use GatedByRoleAndSettings;
     use HasAnalyticsDashboardPeriod;
     use HasDashboardDateRange;
+    use HasDashboardSkeleton;
 
     /** @var list<string> */
-    protected static array $rolesConfigKeys = ['admin', 'super_admin'];
+    protected static array $rolesConfigKeys = ['administrator', 'super_admin'];
 
     protected static string $settingsKey = 'analytics_overview';
 

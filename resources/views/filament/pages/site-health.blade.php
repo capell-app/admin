@@ -1,16 +1,6 @@
 @php
-    $report = $this->getReport();
     $siteOptions = $this->siteOptions();
     $selectedSiteId = $this->normalisedSelectedSiteId();
-
-    $badgeColor = function (string $status): string {
-        return match ($status) {
-            'green', 'HIT' => 'success',
-            'red', 'BYPASS' => 'danger',
-            'amber', 'MISS' => 'warning',
-            default => 'gray',
-        };
-    };
 @endphp
 
 <x-filament-panels::page>
@@ -57,73 +47,127 @@
             </div>
         </div>
 
+        @if (($security = $this->securityAttention()) && $security['count'] > 0)
+            <x-filament::section :heading="__('capell-admin::security.title')">
+                <p>{{ trans_choice('capell-admin::security.health_attention', $security['count'], ['count' => $security['count']]) }}</p>
+                <x-filament::button
+                    tag="a"
+                    :href="$security['url']"
+                    class="mt-3"
+                >
+                    {{ __('capell-admin::security.open_security') }}
+                </x-filament::button>
+            </x-filament::section>
+        @elseif ($security)
+            <p class="text-sm text-gray-600 dark:text-gray-400">
+                <a
+                    href="{{ $security['url'] }}"
+                    class="underline"
+                    >{{ __('capell-admin::security.health_quiet_link') }}</a
+                >
+            </p>
+        @endif
+
         <div
-            class="grid gap-6 lg:grid-cols-2"
             wire:loading.attr="aria-busy"
             wire:target="selectedSiteId"
         >
-            @foreach ($report->sections() as $section)
-                <x-filament::section :heading="$section->label">
-                    <ul class="space-y-3">
-                        @foreach ($section->checks as $check)
-                            <li
-                                class="rounded-lg border border-gray-200 p-3 dark:border-gray-700"
-                            >
-                                <div
-                                    class="flex min-w-0 items-start justify-between gap-3"
+            <x-capell-admin::list-kit.report
+                :metrics="$this->summary()"
+                :findings="$this->findings()"
+                :empty-state="__('capell-admin::list_kit.health.all_passing')"
+                :empty-description="__('capell-admin::list_kit.health.all_passing_checked')"
+                :generated-at="now()"
+            />
+
+            <x-filament::section
+                class="mt-6"
+                :heading="__('capell-admin::list_kit.health.passing_heading')"
+                collapsible
+                collapsed
+            >
+                @foreach ($this->getReport()->sections() as $section)
+                    @php($passing = array_filter($section->checks, fn ($check) => $this->checkPasses($check)))
+                    @if ($passing !== [])
+                        <h3
+                            class="mb-2 text-sm font-semibold text-gray-950 dark:text-white"
+                        >
+                            {{ $section->label }}
+                        </h3>
+                        <ul class="mb-4 space-y-3">
+                            @foreach ($passing as $check)
+                                <li
+                                    class="rounded-lg border border-gray-200 p-3 dark:border-gray-700"
                                 >
-                                    <div class="min-w-0">
-                                        <h3
-                                            class="font-medium text-gray-900 dark:text-gray-100"
-                                        >
-                                            {{ $check->label }}
-                                        </h3>
-                                        <div
-                                            class="mt-1 text-sm [overflow-wrap:anywhere] break-words text-gray-600 dark:text-gray-400"
-                                        >
-                                            {{ $check->detail }}
-                                        </div>
-                                    </div>
-                                    <x-filament::badge
-                                        :color="$badgeColor($check->status)"
-                                        class="shrink-0"
-                                    >
-                                        <span class="sr-only">
-                                            {{ __('capell-admin::generic.status') }}:
-                                        </span>
-                                        {{ $check->status === 'not_configured' ? __('capell-admin::diagnostics.not_configured') : strtoupper($check->status) }}
-                                    </x-filament::badge>
-                                </div>
-
-                                @if ($check->path || $check->generatedAt || $check->remediation)
                                     <div
-                                        class="mt-3 space-y-1 text-xs text-gray-500 dark:text-gray-400"
+                                        class="font-medium text-gray-900 dark:text-gray-100"
                                     >
-                                        @if ($check->path)
-                                            <div
-                                                class="overflow-x-auto font-mono break-all"
-                                            >
-                                                {{ $check->path }}
-                                            </div>
-                                        @endif
+                                        {{ $check->label }}
+                                    </div>
+                                    <div
+                                        class="mt-1 text-sm break-words text-gray-600 dark:text-gray-400"
+                                    >
+                                        {{ $check->detail }}
+                                    </div>
+                                    @if ($check->path)
+                                        <div
+                                            class="mt-2 overflow-x-auto font-mono text-xs break-all text-gray-500 dark:text-gray-400"
+                                        >
+                                            {{ $check->path }}
+                                        </div>
+                                    @endif
+                                    @if ($check->generatedAt)
+                                        <div
+                                            class="mt-1 text-xs text-gray-500 dark:text-gray-400"
+                                        >
+                                            {{ __('capell-admin::generic.generated') }}: {{ $check->generatedAt }}
+                                        </div>
+                                    @endif
+                                </li>
+                            @endforeach
+                        </ul>
+                    @endif
+                @endforeach
+            </x-filament::section>
+        </div>
 
-                                        @if ($check->generatedAt)
-                                            <div>
-                                                {{ __('capell-admin::generic.generated') }}: {{ $check->generatedAt }}
-                                            </div>
-                                        @endif
-
-                                        @if ($check->remediation)
-                                            <div>{{ $check->remediation }}</div>
-                                        @endif
+        @if (($reports = $this->reports()) !== [])
+            <x-filament::section
+                :heading="__('capell-admin::generic.site_health_reports')"
+                :description="__('capell-admin::generic.site_health_reports_description')"
+            >
+                <ul class="divide-y divide-gray-200 dark:divide-white/10">
+                    @foreach ($reports as $report)
+                        <li
+                            class="flex items-center justify-between gap-4 py-3"
+                        >
+                            <div>
+                                <div
+                                    class="font-medium text-gray-950 dark:text-white"
+                                >
+                                    {{ $report->resolvedLabel() }}
+                                </div>
+                                @if (filled($report->resolvedDescription()))
+                                    <div
+                                        class="mt-1 text-sm text-gray-600 dark:text-gray-400"
+                                    >
+                                        {{ $report->resolvedDescription() }}
                                     </div>
                                 @endif
-                            </li>
-                        @endforeach
-                    </ul>
-                </x-filament::section>
-            @endforeach
-        </div>
+                            </div>
+                            <x-filament::button
+                                tag="a"
+                                color="gray"
+                                size="sm"
+                                :href="$report->pageClass::getUrl()"
+                            >
+                                {{ __('capell-admin::generic.open_report') }}
+                            </x-filament::button>
+                        </li>
+                    @endforeach
+                </ul>
+            </x-filament::section>
+        @endif
 
         @foreach ($this->siteHealthWidgets() as $widget)
             @livewire(

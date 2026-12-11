@@ -2,7 +2,7 @@
 
 ![Capell Admin Reports screenshot](./images/screenshots/site-health-page.png)
 
-Capell Admin exposes reports as individual Filament pages registered through a report registry. Reports are navigation items under the existing `Reports` group; they are not a permissions system.
+Capell Admin exposes reports as individual Filament pages registered through a report registry. Reports have no sidebar item. Each report has a home (`ReportHomeEnum`): site reports (`Health`, the default) are listed on **Site health** with an **Open report** link, page reports (`Pages`) open from the Pages list's More menu, and traffic reports (`Grow`) sit under Grow. Each list shows only the reports the signed-in person may open. The `/admin/reports` page that lists every report still works for saved links. Reports are not a permissions system.
 
 Core reports ship incrementally. Some reports still return empty-state snapshots, while Publishing Readiness now returns page-level metrics and findings. Report Actions are the right place for query work. Keep the Filament page thin: it should render filters, tables, summary metrics, and explicit remediation actions, not perform the database work itself.
 
@@ -43,6 +43,8 @@ Developer query shape: start from `Blueprint::query()` with key, type, component
 ### Publishing Readiness
 
 Publishing Readiness is the pre-flight checklist for launch work. It focuses editors on pages that are close to publishable but still blocked by missing page type/layout dependencies, expired publish windows, missing required translations, missing URL records, or disabled public URLs. Future publish windows are warnings rather than blockers, so scheduled pages stay visible without being counted as broken.
+
+A page with a Critical finding also shows a red **Blocked** badge before its status on the Pages list, and beside the status in the page editor's Publish panel, whose readiness list then names each blocker. Both read `BuildPublishingReadinessReportAction::criticalFindings()`; the Pages list reads it once for all the rows on the current page.
 
 The current MVP lives in `BuildPublishingReadinessReportAction`. It scans `Page` records with selected columns and eager-loaded `layout`, `type`, `site`, `site.siteDomains`, `pageUrls`, and `translations`, then returns a `ReportSnapshotData` containing summary metrics and `ReportFindingData` rows. The shared report Blade view renders findings for admin users only; public frontend rendering and HTML cache output are not touched.
 
@@ -207,4 +209,4 @@ Keep report data work in an Action or query object. The Filament page should com
 ]
 ```
 
-Missing report keys default to the report definition's `defaultEnabled` value. This setting only hides navigation items for a role. Direct URL access remains controlled by Filament Shield permissions, policies, and the report page's own access rules.
+Missing report keys default to the report definition's `defaultEnabled` value. This setting only takes a report out of these lists for a role. Direct URL access remains controlled by Filament Shield permissions, policies, and the report page's own access rules.

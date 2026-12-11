@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 use Capell\Admin\Filament\Resources\Roles\RoleResource;
+use Capell\Admin\Filament\Resources\Users\Actions\UserAccountActions;
 use Capell\Admin\Filament\Resources\Users\Pages\ListUsers;
-use Capell\Admin\Filament\Resources\Users\Tables\UsersTable;
 use Capell\Admin\Tests\Fixtures\Users\HostMember;
 use Capell\Admin\Tests\Fixtures\Users\ListHostMembers;
 use Capell\Core\Database\Factories\RoleFactory;
@@ -287,7 +287,7 @@ it('distinguishes user assignments from shared role permission editing', functio
         ->assertTableActionExists('edit-role', fn ($action): bool => $action->getLabel() === __('capell-admin::button.edit_role_permissions'))
         ->assertTableActionExists('edit-role', fn ($action): bool => $action->getModalDescription() === __('capell-admin::generic.shared_role_permissions_notice'));
 
-    $options = new ReflectionMethod(UsersTable::class, 'editableRoleOptions')->invoke(null, $user->refresh()->load('roles'));
+    $options = new ReflectionMethod(UserAccountActions::class, 'editableRoleOptions')->invoke(null, $user->refresh()->load('roles'));
     expect($options[$role->id])->toContain($role->name)->toContain(__('capell-admin::generic.role_scope_global'));
 });
 
@@ -351,3 +351,18 @@ it('rechecks role scope and policy at submission after row visibility was cached
         Role::setAllGlobalScopes($originalScopes);
     }
 })->with(['scope', 'policy']);
+
+it('names roles in plain words in the role filter and column, never by their stored key', function (): void {
+    // Nobody holds this role, so only the filter can be showing its name.
+    Role::findOrCreate('page_reviewer', 'web');
+    Role::findOrCreate('page_contributor', 'web');
+    /** @var User $user */
+    $user = UserFactory::new()->create();
+    $user->assignRole('page_contributor');
+
+    Livewire::test(ListUsers::class)
+        ->assertSee(__('capell-admin::roles.page_reviewer.label'))
+        ->assertDontSee('page_reviewer')
+        ->assertSee(__('capell-admin::roles.page_contributor.label'))
+        ->assertDontSee('page_contributor');
+});

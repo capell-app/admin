@@ -190,7 +190,8 @@
             "required": true,
             "notes": "Uses the deterministic record-state-image.svg seed at the real Media resource URL to show an asset with zero tracked usage.",
             "covers": [
-                "packages/admin/src/Filament/Resources/Media/Actions/RepairMediaHealthBulkAction.php"
+                "packages/admin/src/Filament/Resources/Media/Actions/RepairMediaHealthBulkAction.php",
+                "packages/admin/src/Filament/Resources/Media/Actions/SetMediaDetailsBulkAction.php"
             ]
         },
         {
@@ -430,6 +431,67 @@
             "covers": [
                 "packages/admin/src/Filament/Resources/Users/Actions/GiveSiteAccessAction.php",
                 "packages/admin/src/Filament/Resources/Users/Pages/EditUser.php"
+            ]
+        },
+        {
+            "id": "admin-user-give-role",
+            "title": "Give a role action on the user edit page.",
+            "package": "admin",
+            "surface": "admin",
+            "targetType": "admin-action-modal",
+            "target": "UserResource/EditUser/giveRoleTemplate",
+            "docsPage": "packages/admin/docs/permissions-and-approval.md",
+            "output": "packages/admin/docs/images/screenshots/admin-user-give-role.png",
+            "required": false,
+            "notes": "Shows giving a person Author, Editor or Administrator on a named site in one step.",
+            "covers": [
+                "packages/admin/src/Filament/Resources/Users/Actions/GiveRoleTemplateAction.php"
+            ]
+        },
+        {
+            "id": "admin-user-account-actions",
+            "title": "More actions menu on the Users list and the user page.",
+            "package": "admin",
+            "surface": "admin",
+            "targetType": "admin-action-modal",
+            "target": "UserResource/EditUser/email-sign-in-link",
+            "docsPage": "docs/admin/users-and-roles.md",
+            "output": "packages/admin/docs/images/screenshots/admin-user-account-actions.png",
+            "required": false,
+            "notes": "Shows the sign-in link, copy link and forced password reset actions an administrator can use on a person's account.",
+            "covers": [
+                "packages/admin/src/Filament/Resources/Users/Actions/UserAccountActions.php"
+            ]
+        },
+        {
+            "id": "admin-reports-page",
+            "title": "Reports page listing the reports the person may open.",
+            "package": "admin",
+            "surface": "admin",
+            "targetType": "admin-surface",
+            "target": "ReportsPage",
+            "docsPage": "packages/admin/docs/reports.md",
+            "output": "packages/admin/docs/images/screenshots/admin-reports-page.png",
+            "required": false,
+            "notes": "Shows the single Reports sidebar entry and its Open report header actions.",
+            "covers": [
+                "packages/admin/src/Filament/Pages/Reports/ReportsPage.php"
+            ]
+        },
+        {
+            "id": "admin-redirects-suggested",
+            "title": "Suggested redirects for deleted addresses on the Redirects page.",
+            "package": "admin",
+            "surface": "admin",
+            "targetType": "admin-action-modal",
+            "target": "RedirectResource/ManageRedirects/suggestedRedirects",
+            "docsPage": "docs/admin/interface.md",
+            "output": "packages/admin/docs/images/screenshots/admin-redirects-suggested.png",
+            "required": false,
+            "notes": "Shows the busiest missing addresses with their suggested target and the Create redirect and Create selected actions.",
+            "covers": [
+                "packages/admin/src/Filament/Livewire/SuggestedRedirectsTable.php",
+                "packages/admin/src/Filament/Resources/Redirects/Actions/SuggestedRedirectsAction.php"
             ]
         }
     ]

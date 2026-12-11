@@ -8,13 +8,17 @@ use Capell\Admin\Actions\Users\ResolveUserSchemaTypeAction;
 use Capell\Admin\Data\Schemas\UserSchemaContextData;
 use Capell\Admin\Enums\ResourceEnum;
 use Capell\Admin\Filament\Concerns\HasConfigurableFormActionPosition;
+use Capell\Admin\Filament\Concerns\HasPrimaryHeaderAction;
+use Capell\Admin\Filament\Resources\Users\Actions\GiveRoleTemplateAction;
 use Capell\Admin\Filament\Resources\Users\Actions\GiveSiteAccessAction;
+use Capell\Admin\Filament\Resources\Users\Actions\UserAccountActions;
 use Capell\Admin\Filament\Resources\Users\Pages\Concerns\InteractsWithUserResourceBridges;
 use Capell\Admin\Filament\Resources\Users\Schemas\UserForm;
 use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
 use Capell\Admin\Support\Schemas\AdminSchemaExtensionPipeline;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Schemas\Schema;
 use Illuminate\Database\Eloquent\Model;
@@ -24,6 +28,7 @@ use Override;
 class EditUser extends EditRecord
 {
     use HasConfigurableFormActionPosition;
+    use HasPrimaryHeaderAction;
     use InteractsWithUserResourceBridges;
 
     /** @return class-string<UserResource> */
@@ -108,11 +113,15 @@ class EditUser extends EditRecord
     }
 
     /**
-     * @return array<int, Action>
+     * @return array<int, Action|ActionGroup>
      */
     protected function getBaseHeaderActions(): array
     {
-        return [GiveSiteAccessAction::make($this->recordModel())->record($this->recordModel())];
+        return [
+            GiveRoleTemplateAction::make()->record($this->recordModel()),
+            GiveSiteAccessAction::make($this->recordModel())->record($this->recordModel()),
+            UserAccountActions::group()->record($this->recordModel()),
+        ];
     }
 
     private function recordModel(): Model

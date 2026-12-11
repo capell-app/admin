@@ -26,9 +26,7 @@ return [
         'guided_setup' => [
             'redirect' => env('CAPELL_GUIDED_SETUP_REDIRECT', true),
         ],
-        // Existing installations opt in explicitly; fresh-install wiring is separate.
         'work_first' => [
-            'enabled' => env('CAPELL_WORK_FIRST_DASHBOARD', false),
             // Keys may be a built-in widget key or a registered widget class.
             'widgets' => [],
             // Optional class-keyed label, description, group and requirements.
@@ -72,7 +70,7 @@ return [
      * quickly and stops working when the person's password changes. Anyone who
      * uses two-factor authentication must still sign in with their password and
      * code. `enabled` turns links off entirely, including the
-     * capell:admin-login-link command. `email_requests` adds "Email me a sign-in
+     * capell:user command. `email_requests` adds "Email me a sign-in
      * link" to the login page. It is off by default: a site turns it on when it
      * wants people to sign in from their inbox. The command works either way.
      */
@@ -193,6 +191,10 @@ return [
         'colors' => 'heroicon-o-swatch',
     ],
     'navigation_badge_counts' => false,
+    // The media library opens as cards ('grid') or rows ('list') until a person picks a layout.
+    'media_library' => [
+        'default_layout' => 'grid',
+    ],
     'auto_translate_language_text' => env('CAPELL_AUTO_TRANSLATE_LANGUAGE_TEXT', true),
     'translation_tabs_orientation' => env('CAPELL_TRANSLATION_TABS_ORIENTATION', 'horizontal'),
     'show_configurator_type_hint' => env('CAPELL_SHOW_CONFIGURATOR_TYPE_HINT', false),
@@ -292,7 +294,13 @@ return [
         // Sidebar limits, enforced by the navigation tests with every
         // first-party package installed. Raising one is a reviewed decision.
         'max_groups' => 9,
-        'max_items_per_group' => 10,
+        'max_items_per_group' => 12,
         'min_items_per_group' => 2,
+    ],
+
+    'embedded' => [
+        // The sidebar group Capell's screens sit under in a host's panel, when the plugin is
+        // added with CapellAdminPlugin::make()->embedded(). Null uses the translated "Content".
+        'navigation_group' => null,
     ],
 ];

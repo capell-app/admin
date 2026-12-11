@@ -5,14 +5,26 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Pages;
 
 use BackedEnum;
-use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Capell\Admin\Actions\Diagnostics\BuildSiteHealthReportAction;
 use Capell\Admin\Contracts\Diagnostics\SiteHealthWidget;
 use Capell\Admin\Contracts\Diagnostics\SiteHealthWidgetWithParameters;
+use Capell\Admin\Data\Diagnostics\DiagnosticCheckData;
+use Capell\Admin\Data\Diagnostics\DiagnosticSectionData;
 use Capell\Admin\Data\Diagnostics\SiteHealthReportData;
+use Capell\Admin\Data\Reports\ReportDefinitionData;
+use Capell\Admin\Data\Reports\ReportFindingData;
+use Capell\Admin\Data\Reports\ReportMetricData;
 use Capell\Admin\Enums\NavigationGroupEnum;
+use Capell\Admin\Enums\ReportHomeEnum;
+use Capell\Admin\Enums\Reports\ReportFindingSeverity;
+use Capell\Admin\Facades\CapellAdmin;
+use Capell\Admin\Filament\Concerns\HasCapellPageShield;
+use Capell\Admin\Support\Permissions\CapellAbility;
+use Capell\Core\Enums\Security\SecurityFindingStatus;
+use Capell\Core\Models\SecurityWeaknessFinding;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\SiteAccess;
+use Filament\Facades\Filament;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Database\Eloquent\Builder;
@@ -20,7 +32,7 @@ use Override;
 
 final class SiteHealthPage extends Page
 {
-    use HasPageShield;
+    use HasCapellPageShield;
 
     public int|string|null $selectedSiteId = null;
 
@@ -38,6 +50,8 @@ final class SiteHealthPage extends Page
 
     /** @var array<int, string>|null */
     private ?array $siteOptionsCache = null;
+
+    private ?SiteHealthReportData $reportCache = null;
 
     #[Override]
     public static function getNavigationLabel(): string
@@ -58,6 +72,7 @@ final class SiteHealthPage extends Page
 
     public function updatedSelectedSiteId(): void
     {
+        $this->reportCache = null;
         $this->selectedSiteId = $this->normalisedSelectedSiteId();
     }
 
@@ -75,7 +90,83 @@ final class SiteHealthPage extends Page
 
     public function getReport(): SiteHealthReportData
     {
-        return BuildSiteHealthReportAction::run($this->normalisedSelectedSiteId());
+        return $this->reportCache ??= BuildSiteHealthReportAction::run($this->normalisedSelectedSiteId());
+    }
+
+    /**
+     * The checks as report findings, one per check; the shared report puts failures first.
+     *
+     * @return list<ReportFindingData>
+     */
+    public function findings(): array
+    {
+        $findings = [];
+
+        foreach ($this->getReport()->sections() as $section) {
+            foreach ($section->checks as $check) {
+                if ($this->passes($check)) {
+                    continue;
+                }
+
+                $findings[] = new ReportFindingData(
+                    severity: $this->fails($check) ? ReportFindingSeverity::Critical : ReportFindingSeverity::Warning,
+                    title: $check->label,
+                    description: $check->detail,
+                    recordLabel: $section->label,
+                    actionLabel: $check->fixUrl !== null ? (string) __('capell-admin::list_kit.fix_it') : null,
+                    url: $check->fixUrl,
+                    remediation: $check->remediation,
+                    evidence: $check->path !== null ? ['path' => $check->path] : [],
+                );
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * Open security findings for people allowed to open the Security page; null for everyone else.
+     * With no findings the screen shows only a quiet link, so scans, approvals and history stay reachable.
+     *
+     * @return array{count: int, url: string}|null
+     */
+    public function securityAttention(): ?array
+    {
+        if (! CapellAbility::allowsFor(Filament::auth()->user(), 'View:SecurityPage')) {
+            return null;
+        }
+
+        $count = SecurityWeaknessFinding::query()
+            ->where('status', SecurityFindingStatus::Open->value)
+            ->count();
+
+        return ['count' => $count, 'url' => SecurityPage::getUrl()];
+    }
+
+    /**
+     * The site reports the person may open, listed on this screen now that reports have no sidebar item.
+     *
+     * @return list<ReportDefinitionData>
+     */
+    public function reports(): array
+    {
+        return CapellAdmin::getReportsForHome(ReportHomeEnum::Health);
+    }
+
+    /**
+     * Counts across every check, passing ones included.
+     *
+     * @return list<ReportMetricData>
+     */
+    public function summary(): array
+    {
+        $checks = collect($this->getReport()->sections())->flatMap(fn (DiagnosticSectionData $section): array => $section->checks);
+
+        return [
+            new ReportMetricData((string) __('capell-admin::list_kit.health.failing'), $checks->filter(fn (DiagnosticCheckData $check): bool => $this->fails($check))->count()),
+            new ReportMetricData((string) __('capell-admin::list_kit.health.warnings'), $checks->reject(fn (DiagnosticCheckData $check): bool => $this->fails($check) || $this->passes($check))->count()),
+            new ReportMetricData((string) __('capell-admin::list_kit.health.passing'), $checks->filter(fn (DiagnosticCheckData $check): bool => $this->passes($check))->count()),
+        ];
     }
 
     /**
@@ -133,6 +224,21 @@ final class SiteHealthPage extends Page
         return $widget instanceof SiteHealthWidgetWithParameters
             ? $widget->parameters($this->normalisedSelectedSiteId())
             : [];
+    }
+
+    public function checkPasses(DiagnosticCheckData $check): bool
+    {
+        return $this->passes($check);
+    }
+
+    private function passes(DiagnosticCheckData $check): bool
+    {
+        return in_array($check->status, ['green', 'HIT'], true);
+    }
+
+    private function fails(DiagnosticCheckData $check): bool
+    {
+        return in_array($check->status, ['red', 'BYPASS'], true);
     }
 
     private function siteOptionLabel(Site $site): string

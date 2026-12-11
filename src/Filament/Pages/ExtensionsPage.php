@@ -5,20 +5,25 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Pages;
 
 use BackedEnum;
-use BezhanSalleh\FilamentShield\Traits\HasPageShield;
 use Capell\Admin\Actions\BuildSettingsSchemaComponentsAction;
+use Capell\Admin\Actions\Extensions\InstallExtensionBundleAction;
+use Capell\Admin\Actions\Extensions\ResolveExtensionBundlesAction;
+use Capell\Admin\Actions\ListExtensionManagementEntriesAction;
 use Capell\Admin\Actions\PersistMissingSettingsDefaultsAction;
 use Capell\Admin\Actions\SyncDashboardFilamentWidgetSettingsAction;
 use Capell\Admin\Contracts\Extenders\ExtensionsPageExtender;
 use Capell\Admin\Contracts\Extensions\ExtensionTableDataSource;
 use Capell\Admin\Data\AdminZoneContextData;
+use Capell\Admin\Data\Extensions\ExtensionBundleData;
 use Capell\Admin\Enums\AdminZone;
 use Capell\Admin\Enums\NavigationGroupEnum;
 use Capell\Admin\Filament\Concerns\CustomisesExtensionsDashboard;
+use Capell\Admin\Filament\Concerns\HasCapellPageShield;
 use Capell\Admin\Filament\Concerns\InteractsWithExtensionTableData;
 use Capell\Admin\Filament\Pages\Extensions\Actions\MarketplaceSetupGuideAction;
 use Capell\Admin\Filament\Pages\Extensions\Concerns\PreservesExtensionTablePosition;
 use Capell\Admin\Filament\Pages\Extensions\Tables\ExtensionsTable;
+use Capell\Admin\Filament\Widgets\Extensions\ExtensionStatsOverviewFilamentWidget;
 use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Support\AdminZoneRegistry;
 use Capell\Admin\Support\Extensions\ExtensionsPageActionRegistry;
@@ -35,6 +40,7 @@ use Filament\Resources\Concerns\HasTabs;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\RenderHook;
 use Filament\Schemas\Components\Tabs\Tab;
+use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
@@ -52,7 +58,7 @@ use UnitEnum;
 class ExtensionsPage extends Dashboard implements ExtensionTableDataSource, HasActions, HasTable
 {
     use CustomisesExtensionsDashboard;
-    use HasPageShield;
+    use HasCapellPageShield;
     use HasTabs;
     use InteractsWithActions;
     use InteractsWithExtensionTableData;
@@ -158,6 +164,8 @@ class ExtensionsPage extends Dashboard implements ExtensionTableDataSource, HasA
                     AdminZone::ExtensionsDashboardContentBefore,
                     AdminZoneContextData::extensionsDashboard($this, AdminZone::ExtensionsDashboardContentBefore),
                 ),
+                View::make('capell-admin::filament.pages.extensions.bundles')
+                    ->viewData(fn (): array => ['bundles' => ResolveExtensionBundlesAction::run(), 'canManage' => self::canManageExtensions()]),
                 $this->getTabsContentComponent(),
                 RenderHook::make(PanelsRenderHook::RESOURCE_PAGES_LIST_RECORDS_TABLE_BEFORE),
                 EmbeddedTable::make(),
@@ -208,29 +216,67 @@ class ExtensionsPage extends Dashboard implements ExtensionTableDataSource, HasA
     }
 
     /**
-     * All, Installed and Not installed, with counts, using Filament's own
-     * table tabs. The table reads the active tab when it lists records.
+     * What you added, then what you could add. Update available shows only when an
+     * extension has one, and it is the only tab with a count, because it needs acting on.
      *
      * @return array<string, Tab>
      */
     public function getTabs(): array
     {
-        $records = collect($this->getExtensionsData());
-        $installedCount = $records->where('installed', true)->count();
+        $updatesCount = collect($this->getExtensionsData())->where('installed', true)->where('updateAvailable', true)->count();
 
-        return [
-            'all' => Tab::make(__('capell-admin::generic.extensions_tab_all'))
-                ->badge((string) $records->count()),
-            'installed' => Tab::make(__('capell-admin::generic.extensions_tab_installed'))
-                ->badge((string) $installedCount),
-            'uninstalled' => Tab::make(__('capell-admin::generic.extensions_tab_uninstalled'))
-                ->badge((string) ($records->count() - $installedCount)),
-        ];
+        return array_filter([
+            'installed' => Tab::make(__('capell-admin::generic.extensions_tab_installed')),
+            'uninstalled' => Tab::make(__('capell-admin::generic.extensions_tab_uninstalled')),
+            'updates' => $updatesCount > 0
+                ? Tab::make(__('capell-admin::generic.extensions_tab_updates'))->badge((string) $updatesCount)->badgeColor('warning')
+                : null,
+        ]);
     }
 
     public function activeExtensionTab(): string
     {
-        return in_array($this->activeTab, ['installed', 'uninstalled'], true) ? $this->activeTab : 'all';
+        return in_array($this->activeTab, ExtensionStatsOverviewFilamentWidget::FILTER_TILES, true) ? $this->activeTab : 'installed';
+    }
+
+    /**
+     * Installs every package of one bundle that this site already has, then reloads the screen.
+     * Packages Composer has to add first are listed with the command to run instead.
+     */
+    public function installBundleAction(): Action
+    {
+        return Action::make('installBundle')
+            ->label(__('capell-admin::generic.extension_bundles_install'))
+            ->requiresConfirmation()
+            ->modalHeading(fn (array $arguments): string => __('capell-admin::generic.extension_bundles_install_heading', [
+                'bundle' => ResolveExtensionBundlesAction::make()->find((string) ($arguments['bundle'] ?? ''))->label ?? '',
+            ]))
+            ->authorize(fn (): bool => self::canManageExtensions())
+            ->action(function (array $arguments): void {
+                abort_unless(self::canManageExtensions(), 403);
+
+                $bundle = ResolveExtensionBundlesAction::make()->find((string) ($arguments['bundle'] ?? ''));
+                if (! $bundle instanceof ExtensionBundleData) {
+                    return;
+                }
+
+                $installed = InstallExtensionBundleAction::run($bundle);
+
+                $notification = Notification::make('extension-bundle-installed')
+                    ->title(trans_choice('capell-admin::generic.extension_bundles_installed', $installed, ['bundle' => $bundle->label, 'count' => $installed]))
+                    ->success();
+
+                // Packages Composer still has to add keep the notification open with the command to run.
+                if ($bundle->downloadCommand() !== null) {
+                    $notification
+                        ->body(__('capell-admin::generic.extension_bundles_download_body', ['command' => $bundle->downloadCommand()]))
+                        ->persistent();
+                }
+
+                $notification->send();
+
+                $this->redirect(self::getUrl(), navigate: false);
+            });
     }
 
     public function manageExtensionAction(): Action
@@ -259,10 +305,13 @@ class ExtensionsPage extends Dashboard implements ExtensionTableDataSource, HasA
     {
         SyncDashboardFilamentWidgetSettingsAction::run(persist: false);
 
-        return $this->configuredDashboardFilamentWidgets(resolve(AdminZoneRegistry::class)->resolve(
-            AdminZone::ExtensionsDashboardHeaderWidgets,
-            AdminZoneContextData::extensionsDashboard($this, AdminZone::ExtensionsDashboardHeaderWidgets),
-        ));
+        return array_map(
+            $this->withExtensionTileState(...),
+            $this->configuredDashboardFilamentWidgets(resolve(AdminZoneRegistry::class)->resolve(
+                AdminZone::ExtensionsDashboardHeaderWidgets,
+                AdminZoneContextData::extensionsDashboard($this, AdminZone::ExtensionsDashboardHeaderWidgets),
+            )),
+        );
     }
 
     /**
@@ -285,6 +334,28 @@ class ExtensionsPage extends Dashboard implements ExtensionTableDataSource, HasA
                 ->tooltip(__('capell-admin::generic.actions'))
                 ->color('gray'),
         ];
+    }
+
+    /**
+     * The tiles get the selected filter and their counts from the page, which already holds
+     * the entries it lists, so the widget does not build them a second time.
+     *
+     * @param  class-string<Widget>|WidgetConfiguration  $widget
+     * @return class-string<Widget>|WidgetConfiguration
+     */
+    private function withExtensionTileState(string|WidgetConfiguration $widget): string|WidgetConfiguration
+    {
+        if ($this->normalizeDashboardWidgetClass($widget) !== ExtensionStatsOverviewFilamentWidget::class) {
+            return $widget;
+        }
+
+        $activeTab = $this->activeExtensionTab();
+
+        return ExtensionStatsOverviewFilamentWidget::make([
+            ...($widget instanceof WidgetConfiguration ? $widget->getProperties() : []),
+            'activeTab' => $activeTab,
+            'tileCounts' => ExtensionStatsOverviewFilamentWidget::countTiles(ListExtensionManagementEntriesAction::run()),
+        ]);
     }
 
     /**

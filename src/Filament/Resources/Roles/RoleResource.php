@@ -5,21 +5,46 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Resources\Roles;
 
 use BezhanSalleh\FilamentShield\Resources\Roles\RoleResource as ShieldRoleResource;
+use BezhanSalleh\FilamentShield\Support\Utils;
 use Capell\Admin\Enums\NavigationGroupEnum;
-use Capell\Admin\Filament\Actions\EditAction;
+use Capell\Admin\Enums\RolePreset;
 use Capell\Admin\Filament\Resources\Roles\Pages\CreateRole;
 use Capell\Admin\Filament\Resources\Roles\Pages\EditRole;
 use Capell\Admin\Filament\Resources\Roles\Pages\ListRoles;
 use Capell\Admin\Filament\Resources\Roles\Pages\ViewRole;
+use Capell\Admin\Filament\Resources\Roles\Schemas\RolePermissionPresetsSchema;
+use Capell\Admin\Support\Users\HiddenRoles;
+use Capell\Admin\Support\Users\SiteUserVisibility;
+use Capell\Admin\Support\Users\SuperAdminProtection;
+use Capell\Admin\Support\Users\UserListState;
 use Capell\Core\Support\Permissions\SiteAccess;
+use Closure;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
+use Filament\Facades\Filament;
+use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Notifications\Notification;
+use Filament\Schemas\Components\Component;
+use Filament\Schemas\Components\Group;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Tabs\Tab;
+use Filament\Schemas\Components\Text;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
+use Filament\Tables\Columns\Column;
+use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Unique;
 use Override;
 use RuntimeException;
 use Spatie\Permission\Models\Role;
@@ -32,7 +57,8 @@ class RoleResource extends ShieldRoleResource
     #[Override]
     public static function getEloquentQuery(): Builder
     {
-        $query = parent::getEloquentQuery();
+        // The panel-user role only lets someone in, so it is not a role anyone chooses or edits here.
+        $query = HiddenRoles::exclude(parent::getEloquentQuery());
         $actor = auth()->user();
 
         if (! config('permission.teams') || ($actor !== null && SiteAccess::forActor($actor)->isGlobal())) {
@@ -71,27 +97,113 @@ class RoleResource extends ShieldRoleResource
         return (string) __('capell-admin::model_labels.roles');
     }
 
+    /** Shield's own label key cannot be resolved (a dotted key in a PHP lang file), so use the plural label like any resource. */
+    #[Override]
+    public static function getNavigationLabel(): string
+    {
+        return Str::headline(static::getPluralModelLabel());
+    }
+
     #[Override]
     public static function getNavigationParentItem(): ?string
     {
         return (string) __('capell-admin::navigation.users');
     }
 
+    /**
+     * Name and the select-all toggle only: the guard is always the panel's, so it is saved but never shown.
+     * Shield's team picker is left out: Capell scopes roles by site through the permission team, not Filament tenancy.
+     */
+    #[Override]
+    public static function form(Schema $schema): Schema
+    {
+        return $schema->components([
+            Section::make()
+                ->schema([
+                    TextInput::make('name')
+                        ->label(__('filament-shield::filament-shield.field.name'))
+                        ->unique(
+                            ignoreRecord: true,
+                            modifyRuleUsing: fn (Unique $rule): Unique => Utils::isTenancyEnabled() ? $rule->where(Utils::getTenantModelForeignKey(), Filament::getTenant()?->getKey()) : $rule,
+                        )
+                        ->required()
+                        ->maxLength(255)
+                        // A default role is found by its name, so it keeps it.
+                        ->disabled(fn (?Model $record): bool => self::isDefaultRole($record))
+                        ->rule(fn (?Model $record): Closure => function (string $attribute, mixed $value, Closure $fail) use ($record): void {
+                            $refusal = $record instanceof Model ? SuperAdminProtection::roleRenameRefusal($record, $value, null) : null;
+
+                            if ($refusal !== null) {
+                                $fail($refusal);
+                            }
+                        })
+                        ->columnSpanFull(),
+                    Hidden::make('guard_name')->default(Utils::getFilamentAuthGuard()),
+                    static::getSelectAllFormComponent()
+                        ->hidden(fn (?Model $record): bool => self::isDefaultRole($record))
+                        ->columnSpanFull(),
+                ])
+                ->columns(1)
+                ->columnSpanFull(),
+            self::defaultRoleSummary(),
+            static::getShieldFormComponents(),
+        ]);
+    }
+
+    /** Author, Editor and Administrator: the three roles every site has. Only a custom role shows the permission grid. */
+    public static function isDefaultRole(?Model $record): bool
+    {
+        return $record instanceof Role && RolePreset::forRoleName($record->name) instanceof RolePreset;
+    }
+
+    #[Override]
+    public static function getTabFormComponentForPage(): Component
+    {
+        return self::withoutBadge(parent::getTabFormComponentForPage());
+    }
+
+    #[Override]
+    public static function getTabFormComponentForWidget(): Component
+    {
+        return self::withoutBadge(parent::getTabFormComponentForWidget());
+    }
+
+    #[Override]
+    public static function getTabFormComponentForCustomPermissions(): Component
+    {
+        return self::withoutBadge(parent::getTabFormComponentForCustomPermissions());
+    }
+
     #[Override]
     public static function table(Table $table): Table
     {
-        return parent::table($table)
+        $table = parent::table($table);
+
+        return $table
+            ->columns(self::columnsWithUsersAndFriendlyDates($table))
+            ->recordUrl(fn (Role $record): ?string => static::canEdit($record) ? static::getUrl('edit', ['record' => $record]) : null)
             ->recordActions([
-                EditAction::make(),
-                self::updatePermissionsAction(),
-                DeleteAction::make(),
+                ActionGroup::make([
+                    self::updatePermissionsAction(),
+                    DeleteAction::make()
+                        ->hidden(fn (Role $record): bool => self::isSystemRole($record)),
+                ])->color('gray'),
             ])
             ->toolbarActions([
                 DeleteBulkAction::make()
-                    ->authorizeIndividualRecords('delete'),
+                    ->authorizeIndividualRecords('delete')
+                    ->before(function (DeleteBulkAction $action, Collection $records): void {
+                        if ($records->contains(fn (Role $role): bool => self::isSystemRole($role))) {
+                            Notification::make()
+                                ->title(__('capell-admin::generic.role_system_not_deletable'))
+                                ->warning()
+                                ->send();
+
+                            $action->cancel();
+                        }
+                    }),
             ])
             ->emptyStateHeading(__('capell-admin::generic.no_roles'))
-            ->emptyStateDescription(__('capell-admin::generic.no_roles_description'))
             ->emptyStateIcon('heroicon-o-shield-check');
     }
 
@@ -103,12 +215,28 @@ class RoleResource extends ShieldRoleResource
         throw_unless($component instanceof Toggle, RuntimeException::class);
 
         return $component
+            // Shield's own callback ticks or clears every list first; then show the preset each list matches.
+            ->afterStateUpdated(fn (Get $get, Set $set) => RolePermissionPresetsSchema::syncPresetsFromTicks($get, $set))
             ->label(__('capell-admin::generic.role_select_all_permissions'))
-            ->helperText(
-                __('capell-admin::generic.role_select_all_permissions_help') . ' ' .
-                __('capell-admin::generic.role_permissions_search_help') . ' ' .
-                __('capell-admin::generic.role_select_all_permissions_clear_warning'),
-            );
+            ->helperText(__('capell-admin::generic.role_select_all_permissions_help'));
+    }
+
+    /** The template picker and summary line sit above Shield's permission tabs. */
+    #[Override]
+    public static function getShieldFormComponents(): Component
+    {
+        return Group::make([
+            RolePermissionPresetsSchema::templateAndSummary(),
+            parent::getShieldFormComponents(),
+        ])
+            ->hidden(fn (?Model $record): bool => self::isDefaultRole($record))
+            ->columnSpanFull();
+    }
+
+    #[Override]
+    public static function getTabFormComponentForResources(): Component
+    {
+        return RolePermissionPresetsSchema::resourcesTab();
     }
 
     /**
@@ -123,6 +251,77 @@ class RoleResource extends ShieldRoleResource
             'view' => ViewRole::route('/{record}'),
             'edit' => EditRole::route('/{record}/edit'),
         ];
+    }
+
+    /**
+     * The built-in roles the admin relies on: the super admin, the admin sign-in role and the
+     * three default roles every site has. They cannot be deleted from the list.
+     */
+    public static function isSystemRole(Role $role): bool
+    {
+        if (self::isDefaultRole($role)) {
+            return true;
+        }
+
+        return in_array($role->name, [
+            UserListState::superAdminRoleName(),
+            Utils::getPanelUserRoleName(),
+        ], true);
+    }
+
+    /** What a default role can do, in plain words, in place of the permission grid. */
+    private static function defaultRoleSummary(): Section
+    {
+        $preset = static fn (?Model $record): ?RolePreset => $record instanceof Role ? RolePreset::forRoleName($record->name) : null;
+
+        return Section::make(fn (?Model $record): string => (string) $preset($record)?->label())
+            ->description(fn (?Model $record): string => (string) $preset($record)?->description())
+            ->visible(fn (?Model $record): bool => self::isDefaultRole($record))
+            ->schema([
+                Text::make(fn (?Model $record): string => __('capell-admin::role_presets.can_heading') . ': ' . implode('; ', $preset($record)?->canDo() ?? []) . '.'),
+                Text::make(fn (?Model $record): string => __('capell-admin::role_presets.cannot_heading') . ': ' . implode('; ', $preset($record)?->cannotDo() ?? []) . '.'),
+                Text::make(__('capell-admin::role_presets.custom_hint'))->color('gray'),
+            ])
+            ->columnSpanFull();
+    }
+
+    /**
+     * Shield's columns, with the date shown as "3 days ago" (the exact time on hover) and
+     * a count of the people holding the role.
+     *
+     * @return list<Column>
+     */
+    private static function columnsWithUsersAndFriendlyDates(Table $table): array
+    {
+        $columns = [];
+
+        foreach ($table->getColumns() as $column) {
+            // Every role uses the web guard, so the column only repeats "web".
+            if ($column->getName() === 'guard_name') {
+                continue;
+            }
+
+            if ($column instanceof TextColumn && $column->getName() === 'updated_at') {
+                $columns[] = TextColumn::make('users_count')
+                    ->label(__('capell-admin::table.users'))
+                    ->counts(['users' => static fn (Builder $users): Builder => SiteUserVisibility::scope($users, auth()->user())])
+                    ->badge()
+                    ->color('gray');
+                $column->since()->dateTimeTooltip();
+            }
+
+            $columns[] = $column;
+        }
+
+        return $columns;
+    }
+
+    /** The tab's raw permission count says nothing a person can act on. */
+    private static function withoutBadge(Component $tab): Component
+    {
+        throw_unless($tab instanceof Tab, RuntimeException::class);
+
+        return $tab->badge(null);
     }
 
     private static function updatePermissionsAction(): Action

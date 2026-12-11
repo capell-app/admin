@@ -9,11 +9,13 @@ use Capell\Admin\Actions\Dashboard\CanViewWorkFirstAnalyticsAction;
 use Capell\Admin\Contracts\CapellFilamentWidgetContract;
 use Capell\Admin\Contracts\Dashboard\DashboardAudienceWidget;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
+use Capell\Admin\Filament\Concerns\HasDashboardSkeleton;
 use Capell\Admin\Support\Dashboard\DashboardSiteEvaluator;
 use Carbon\CarbonImmutable;
 use Filament\Support\RawJs;
 use Filament\Widgets\ChartWidget;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Livewire\Attributes\Locked;
 use Override;
 
 /**
@@ -22,6 +24,11 @@ use Override;
 class DashboardTrafficChart extends ChartWidget implements CapellFilamentWidgetContract, DashboardAudienceWidget
 {
     use HasDashboardDateRange;
+    use HasDashboardSkeleton;
+
+    /** Set by the work-first dashboard, where the chart can take a full row and is kept to a readable height. */
+    #[Locked]
+    public bool $workFirstLayout = false;
 
     protected int|string|array $columnSpan = ['default' => 'full', 'lg' => 1];
 
@@ -49,6 +56,12 @@ class DashboardTrafficChart extends ChartWidget implements CapellFilamentWidgetC
         return $actor !== null && static::authorisedSiteIds($actor, null) !== [];
     }
 
+    /** Whether the person may read analytics for the selected site, or for any of their sites when none is selected. */
+    public static function canViewSite(Authenticatable $actor, ?int $siteId): bool
+    {
+        return static::authorisedSiteIds($actor, $siteId) !== [];
+    }
+
     #[Override]
     public static function hasRecordedVisits(Authenticatable $actor, string $period, ?int $siteId, ?string $language): bool
     {
@@ -73,6 +86,10 @@ class DashboardTrafficChart extends ChartWidget implements CapellFilamentWidgetC
         $comparison = $this->comparison();
         $current = array_sum($comparison['current']);
         $previous = array_sum($comparison['previous']);
+        if ($current === 0 && $previous === 0) {
+            return (string) __('capell-admin::dashboard.traffic_no_visits');
+        }
+
         if ($previous === 0) {
             return (string) __('capell-admin::dashboard.traffic_no_history', ['views' => number_format($current), 'range' => $comparison['previousRange']]);
         }
@@ -109,6 +126,12 @@ class DashboardTrafficChart extends ChartWidget implements CapellFilamentWidgetC
     protected function rejectInvalidWorkFirstScope(): bool
     {
         return true;
+    }
+
+    #[Override]
+    protected function getMaxHeight(): ?string
+    {
+        return $this->workFirstLayout ? '18rem' : parent::getMaxHeight();
     }
 
     #[Override]

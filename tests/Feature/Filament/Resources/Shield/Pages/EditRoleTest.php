@@ -183,12 +183,11 @@ it('shows a no-change permission diff preview while editing a role', function ()
         ->assertSee(__('capell-admin::generic.role_permissions_no_changes'));
 });
 
-it('renders warning copy for clearing all role permissions', function (): void {
+it('renders the one-line select-all hint, which says how to clear every permission', function (): void {
     $role = Role::findOrCreate('content_manager', 'web');
 
     Livewire::test(EditRole::class, ['record' => $role->getKey()])
-        ->assertSee(__('capell-admin::generic.role_permissions_search_help'))
-        ->assertSee(__('capell-admin::generic.role_select_all_permissions_clear_warning'));
+        ->assertSee(__('capell-admin::generic.role_select_all_permissions_help'));
 });
 
 it('previews valid shield custom permissions before they are persisted', function (): void {
@@ -247,7 +246,7 @@ it('previews permissions removed by the select all toggle', function (): void {
 });
 
 it('shows the reset action for built-in roles only', function (): void {
-    $builtInRole = Role::findOrCreate('admin', 'web');
+    $builtInRole = Role::findOrCreate('administrator', 'web');
     $customRole = Role::findOrCreate('content_manager', 'web');
 
     Livewire::test(EditRole::class, ['record' => $builtInRole->getKey()])
@@ -260,7 +259,7 @@ it('shows the reset action for built-in roles only', function (): void {
 it('resets built-in role permissions from the edit page', function (): void {
     EnsureCapellPermissionsAction::run();
 
-    $role = Role::findOrCreate('admin', 'web');
+    $role = Role::findOrCreate('administrator', 'web');
     $customPermission = Permission::findOrCreate('custom.permission', 'web');
     $role->givePermissionTo($customPermission);
 

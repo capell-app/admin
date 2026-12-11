@@ -9,6 +9,7 @@ use Capell\Admin\Data\Dashboard\RecentlyPublishedData;
 use Capell\Admin\Data\Dashboard\RecentlyPublishedItemData;
 use Capell\Admin\Filament\Concerns\GatedByRoleAndSettings;
 use Capell\Admin\Filament\Concerns\HasDashboardDateRange;
+use Capell\Admin\Filament\Concerns\HasDashboardSkeleton;
 use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Support\Dashboard\AdminDashboardDataRequestCache;
 use Carbon\CarbonImmutable;
@@ -21,9 +22,10 @@ final class RecentlyPublishedFilamentWidget extends Widget implements CapellFila
 {
     use GatedByRoleAndSettings;
     use HasDashboardDateRange;
+    use HasDashboardSkeleton;
 
     /** @var list<string> */
-    protected static array $rolesConfigKeys = ['editor', 'admin', 'super_admin'];
+    protected static array $rolesConfigKeys = ['author', 'editor', 'administrator', 'super_admin'];
 
     protected static string $settingsKey = 'recently_published';
 

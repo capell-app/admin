@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Capell\Admin\Actions\CheckForUpdatesAction;
 use Capell\Admin\Actions\Dashboard\BuildDefaultSiteStatsAction;
 use Capell\Admin\Actions\Extensions\BuildExtensionOperationsSummaryAction;
+use Capell\Admin\Actions\ListExtensionManagementEntriesAction;
 use Capell\Admin\Actions\Upgrade\SendUpgradeNotificationEmailAction;
 use Capell\Admin\Console\Commands\SendUpgradeSummaryNotificationCommand;
 use Capell\Admin\Data\Dashboard\SiteStatsData;
@@ -166,17 +167,16 @@ it('renders extension operation stats from the summary action', function (): voi
     );
 
     $spy = bindFakeAction(BuildExtensionOperationsSummaryAction::class, $summary);
+    bindFakeAction(ListExtensionManagementEntriesAction::class, []);
     $method = new ReflectionMethod(ExtensionStatsOverviewFilamentWidget::class, 'getStats');
     $stats = $method->invoke(new ExtensionStatsOverviewFilamentWidget);
 
     expect($spy->called)->toBeTrue()
-        ->and($stats)->toHaveCount(2)
+        // Only what needs acting on gets a count: no installed or available tiles, and no updates tile at zero.
+        ->and($stats)->toHaveCount(1)
         ->and($stats[0]->getLabel())->toBe(__('capell-admin::generic.extension_operations_tab_needs_attention'))
         ->and($stats[0]->getValue())->toBe('2')
-        ->and($stats[0]->getColor())->toBe('warning')
-        ->and($stats[1]->getLabel())->toBe(__('capell-admin::generic.extension_operations_tab_updates'))
-        ->and($stats[1]->getValue())->toBe('3')
-        ->and($stats[1]->getColor())->toBe('warning');
+        ->and($stats[0]->getColor())->toBe('warning');
 
     bindFakeAction(BuildExtensionOperationsSummaryAction::class, new ExtensionOperationsSummaryData(
         needsAttentionCount: 0,
@@ -190,5 +190,5 @@ it('renders extension operation stats from the summary action', function (): voi
         alerts: [],
     ));
 
-    expect($method->invoke(new ExtensionStatsOverviewFilamentWidget))->toBe([]);
+    expect($method->invoke(new ExtensionStatsOverviewFilamentWidget))->toHaveCount(0);
 });

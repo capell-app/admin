@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 return [
     'assignments' => 'Site access',
+    'add_person' => 'Add person',
     'review' => 'Review access changes',
     'review_description' => 'Review who will gain or lose roles on this site before saving.',
     'additions' => 'Roles to add',
@@ -22,7 +23,6 @@ return [
     'give_access' => 'Give site access',
     'give_access_description' => 'Add roles for :name on one or more sites. Roles they already have stay as they are.',
     'access_given' => 'Site access added',
-    'access_failed_title' => 'The user was created, but site access was not added',
     'access_refused' => 'Site access was not changed',
     'none' => 'No changes.',
     'confirm_revocations' => 'I have reviewed these access changes and confirm any role removals.',
