@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\Pages;
 
+use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
@@ -38,6 +39,8 @@ use Capell\Core\Support\Media\StorableUploadRule;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\SiteSpec\SiteSpecApplierRegistry;
 use Capell\Core\Support\SiteSpec\SiteSpecPresetRegistry;
+use Capell\Core\ThemeStudio\Theme\ThemeRegistry;
+use Capell\Core\ThemeStudio\Typography\ThemeFontCatalogue;
 use Carbon\CarbonImmutable;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
@@ -49,6 +52,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page as FilamentPage;
 use Filament\Schemas\Components\Text;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Components\Wizard;
 use Filament\Schemas\Components\Wizard\Step;
@@ -265,6 +269,8 @@ class GuidedSetup extends FilamentPage
             'tagline' => '',
             'themeKey' => null,
             'primaryColour' => null,
+            'typePairing' => null,
+            'lookPreset' => null,
             'pageSlugs' => [],
             // The person setting up the site is the safest first guess for where enquiries should go.
             'contactEmail' => is_string(data_get($actor, 'email')) ? data_get($actor, 'email') : null,
@@ -310,12 +316,26 @@ class GuidedSetup extends FilamentPage
                                 ->helperText(__('capell-admin::setup.theme_help'))
                                 ->options(fn (): array => Theme::query()->whereNotNull('key')->orderBy('name')->pluck('name', 'key')->all())
                                 ->placeholder(fn (): string => (string) $this->site()->theme?->name)
+                                ->live()
+                                ->afterStateUpdated(fn (Set $set) => $set('lookPreset', null)),
+                            Select::make('lookPreset')
+                                ->label(__('capell-admin::setup.preset'))
+                                ->helperText(__('capell-admin::setup.preset_help'))
+                                ->options(fn (): array => $this->lookPresetOptions())
+                                ->visible(fn (): bool => count($this->lookPresetOptions()) > 1)
                                 ->live(),
                             ColorPicker::make('primaryColour')
                                 ->label(__('capell-admin::setup.colour'))
                                 ->helperText(__('capell-admin::setup.colour_help'))
                                 ->regex('/^#[0-9a-fA-F]{6}$/')
                                 ->live(onBlur: true),
+                            Select::make('typePairing')
+                                ->label(__('capell-admin::setup.fonts'))
+                                ->helperText(__('capell-admin::setup.fonts_help'))
+                                ->options(fn (): array => $this->typePairingOptions())
+                                ->live(),
+                            View::make('capell-admin::filament.pages.guided-setup-look-preview')
+                                ->viewData(fn (): array => $this->lookPreview()),
                             FileUpload::make('logo')
                                 ->label(__('capell-admin::setup.logo'))
                                 ->helperText(__('capell-admin::setup.logo_help'))
@@ -636,6 +656,44 @@ class GuidedSetup extends FilamentPage
         ])));
     }
 
+    /** @return array<string, string> */
+    public function typePairingOptions(): array
+    {
+        return [
+            'inter+inter' => (string) __('capell-admin::setup.fonts_clean'),
+            'manrope+inter' => (string) __('capell-admin::setup.fonts_friendly'),
+            'playfair+source-sans' => (string) __('capell-admin::setup.fonts_classic'),
+            'fraunces+inter' => (string) __('capell-admin::setup.fonts_warm'),
+            'space-grotesk+ibm-plex-sans' => (string) __('capell-admin::setup.fonts_technical'),
+            'newsreader+source-serif' => (string) __('capell-admin::setup.fonts_editorial'),
+        ];
+    }
+
+    /** @return array<string, string> The presets the chosen theme declares. */
+    public function lookPresetOptions(): array
+    {
+        $themeKey = (string) ($this->data['themeKey'] ?? '') ?: (string) $this->site()->theme?->key;
+        $registry = resolve(ThemeRegistry::class);
+
+        return $themeKey !== '' && $registry->has($themeKey) ? $registry->definition($themeKey)->presetOptions() : [];
+    }
+
+    /** @return array{name: string, tagline: string, colour: string, headingFont: string, bodyFont: string} */
+    public function lookPreview(): array
+    {
+        $colour = (string) ($this->data['primaryColour'] ?? '');
+        $pairing = (string) ($this->data['typePairing'] ?? '');
+        $fonts = array_key_exists($pairing, $this->typePairingOptions()) ? explode('+', $pairing, 2) : ['inter', 'inter'];
+
+        return [
+            'name' => trim((string) ($this->data['siteName'] ?? '')),
+            'tagline' => trim((string) ($this->data['tagline'] ?? '')),
+            'colour' => preg_match('/^#[0-9a-fA-F]{6}$/', $colour) === 1 ? $colour : '#374151',
+            'headingFont' => ThemeFontCatalogue::stack($fonts[0]),
+            'bodyFont' => ThemeFontCatalogue::stack($fonts[1]),
+        ];
+    }
+
     /**
      * The answers the person is about to create the site from, as label and value pairs.
      *
@@ -829,7 +887,7 @@ class GuidedSetup extends FilamentPage
         $this->draftPageCount = count(ResolveGuidedSetupStateAction::untouchedSetupPages($site));
         $this->homeIsPlaceholder = ResolveGuidedSetupStateAction::placeholderHome($site) instanceof Page;
         $this->siteUrl = $this->publicUrl();
-        $this->homeUrl = $home instanceof Page ? GetEditPageResourceUrlAction::run($home) : null;
+        $this->homeUrl = $home instanceof Page ? ResolvePageEditorProviderAction::run($home)['url'] : null;
     }
 
     /** @return list<string> the chosen pages setup adds as new drafts; the home page already exists */
@@ -868,6 +926,8 @@ class GuidedSetup extends FilamentPage
             primaryColour: filled($state['primaryColour'] ?? null) ? (string) $state['primaryColour'] : null,
             pageSlugs: array_values(array_map(strval(...), (array) ($state['pageSlugs'] ?? []))),
             contactEmail: $this->createsContactForm() && filled($state['contactEmail'] ?? null) ? (string) $state['contactEmail'] : null,
+            typePairing: filled($state['typePairing'] ?? null) ? (string) $state['typePairing'] : null,
+            lookPreset: filled($state['lookPreset'] ?? null) ? (string) $state['lookPreset'] : null,
         );
     }
 
