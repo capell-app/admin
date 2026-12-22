@@ -10,9 +10,9 @@ use Capell\Admin\Data\SitePermissions\SyncSitePermissionsData;
 use Capell\Admin\Data\SitePermissions\UserSiteRoleAssignmentData;
 use Capell\Admin\Support\Users\AccountWideRoles;
 use Capell\Admin\Support\Users\RoleGrantGuard;
+use Capell\Admin\Support\Users\RoleLabel;
 use Capell\Admin\Support\Users\SiteUserVisibility;
 use Capell\Core\Models\Site;
-use Capell\Core\Support\Permissions\PermissionTeamContext;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -53,26 +53,19 @@ final class SyncSitePermissionsAction
         $userId = (int) $user->getKey();
 
         // Current roles are read after the site lock is taken: reading them first would let a
-        // concurrent role removal be written straight back.
+        // concurrent role removal be written straight back. Only this person's are read, so giving
+        // someone many sites does not load everyone who works on each of them.
         $this->synchronise($actor, $site, function () use ($site, $userId, $roleIds): SyncSitePermissionsData {
-            $assignments = [];
-            foreach ($this->currentRows($site, lock: true) as $row) {
-                $assignments[$row['model_id']][] = $row['role_id'];
-            }
-
-            $assignments[$userId] = [...($assignments[$userId] ?? []), ...$roleIds];
+            $heldRoleIds = array_column($this->currentRows($site, lock: true, onlyUserId: $userId), 'role_id');
 
             return SyncSitePermissionsData::fromArray([
-                'assignments' => array_map(
-                    static fn (int $memberId, array $memberRoleIds): array => ['user_id' => $memberId, 'role_ids' => $memberRoleIds],
-                    array_keys($assignments),
-                    array_values($assignments),
-                ),
+                'assignments' => [['user_id' => $userId, 'role_ids' => [...$heldRoleIds, ...$roleIds]]],
             ]);
-        });
+        }, onlyUserId: $userId);
     }
 
-    public function review(User $actor, Site $site, SyncSitePermissionsData $input, ?string $baseline = null, bool $lock = false): SitePermissionsReviewData
+    /** @param  int|null  $onlyUserId  Compare this one person's roles and leave everyone else's out of the review. */
+    public function review(User $actor, Site $site, SyncSitePermissionsData $input, ?string $baseline = null, bool $lock = false, ?int $onlyUserId = null): SitePermissionsReviewData
     {
         $freshActor = $actor->newQuery()->whereKey($actor->getKey())->when($lock, fn ($query) => $query->lockForUpdate())->first();
         if (! $freshActor instanceof User || ! $freshActor->can('managePermissions', $site)) {
@@ -83,7 +76,7 @@ final class SyncSitePermissionsAction
             throw new AuthorizationException;
         }
 
-        $rows = $this->currentRows($site, $lock);
+        $rows = $this->currentRows($site, $lock, $onlyUserId);
         if ($baseline !== null) {
             $this->assertCurrentToken($baseline, $this->fingerprint($rows));
         }
@@ -98,7 +91,7 @@ final class SyncSitePermissionsAction
             ->when($lock, fn ($query) => $query->lockForUpdate())->get()->keyBy('id');
 
         $this->assertAssignmentsExcludeReservedRoles($input, $site);
-        $this->assertActorMayChangeMembers($freshActor, $users, $input, $rows);
+        $this->assertActorMayChangeMembers($freshActor, $site, $users, $roles, $input, $rows);
 
         $desired = [];
         foreach ($input->assignments as $assignment) {
@@ -177,27 +170,32 @@ final class SyncSitePermissionsAction
      */
     private function refuseRolesBeyondTheActor(User $actor, Site $site, array $roleIds): void
     {
-        $guard = resolve(RoleGrantGuard::class);
-        $roles = Role::query()->whereKey($roleIds)->get();
-
-        $allowed = PermissionTeamContext::run(
-            $site->getKey(),
-            static fn (): bool => $roles->every(static fn (Role $role): bool => $guard->canGrant($actor, $role)),
-            $actor,
+        throw_if(
+            $this->rolesBeyondTheActor($actor, $site, Role::query()->whereKey($roleIds)->get())->isNotEmpty(),
+            AuthorizationException::class,
         );
+    }
 
-        throw_unless($allowed, AuthorizationException::class);
+    /**
+     * @param  Collection<int, Role>  $roles
+     * @return Collection<int, Role>
+     */
+    private function rolesBeyondTheActor(User $actor, Site $site, Collection $roles): Collection
+    {
+        $grantable = resolve(RoleGrantGuard::class)->grantableOnSite($actor, $site, $roles)->pluck('id')->all();
+
+        return $roles->reject(static fn (Role $role): bool => in_array($role->getKey(), $grantable, true));
     }
 
     /** @param  callable(): SyncSitePermissionsData  $resolveInput  Called once the site lock is held, so it reads current assignments. */
-    private function synchronise(User $actor, Site $site, callable $resolveInput, ?string $confirmationToken = null): void
+    private function synchronise(User $actor, Site $site, callable $resolveInput, ?string $confirmationToken = null, ?int $onlyUserId = null): void
     {
-        $changed = DB::transaction(function () use ($actor, $site, $resolveInput, $confirmationToken): bool {
+        $changed = DB::transaction(function () use ($actor, $site, $resolveInput, $confirmationToken, $onlyUserId): bool {
             // Serialise this workflow even when the site currently has no assignments.
             $site->newQuery()->whereKey($site->getKey())->lockForUpdate()->firstOrFail();
             $input = $resolveInput();
             try {
-                $review = $this->review($actor, $site, $input, lock: true);
+                $review = $this->review($actor, $site, $input, lock: true, onlyUserId: $onlyUserId);
             } catch (AuthorizationException $authorizationException) {
                 if ($confirmationToken !== null) {
                     $this->stale();
@@ -217,7 +215,7 @@ final class SyncSitePermissionsAction
                 ]);
             }
 
-            return $this->reconcileRows($site, $input);
+            return $this->reconcileRows($site, $input, $onlyUserId);
         });
 
         if ($changed) {
@@ -230,12 +228,14 @@ final class SyncSitePermissionsAction
      * A site manager may only attach, or change the roles of, accounts they can
      * already see in the Users resource, and never an account holding an
      * installation-wide role. Otherwise attaching a stranger would create the
-     * site overlap that lets a site administrator edit that account.
+     * site overlap that lets a site administrator edit that account. The roles
+     * they add or remove carry only permissions they hold on this site themselves.
      *
      * @param  Collection<int, User>  $users
+     * @param  Collection<int, Role>  $roles
      * @param  list<array{model_id: int, role_id: int, model_type: string}>  $rows
      */
-    private function assertActorMayChangeMembers(User $actor, Collection $users, SyncSitePermissionsData $input, array $rows): void
+    private function assertActorMayChangeMembers(User $actor, Site $site, Collection $users, Collection $roles, SyncSitePermissionsData $input, array $rows): void
     {
         if (SiteAccess::forActor($actor)->isGlobal()) {
             return;
@@ -252,6 +252,7 @@ final class SyncSitePermissionsAction
         }
 
         $changed = [];
+        $changedRoleIds = [];
         foreach (array_keys($desired + $existing) as $userId) {
             $before = $existing[$userId] ?? [];
             $after = $desired[$userId] ?? [];
@@ -260,6 +261,11 @@ final class SyncSitePermissionsAction
 
             if ($before !== $after) {
                 $changed[$userId] = $after !== [];
+
+                // Roles left on an account that no longer exists give nobody anything.
+                if ($users->has($userId)) {
+                    $changedRoleIds = [...$changedRoleIds, ...array_diff($after, $before), ...array_diff($before, $after)];
+                }
             }
         }
 
@@ -286,9 +292,19 @@ final class SyncSitePermissionsAction
                 ]);
             }
         }
+
+        $beyond = $this->rolesBeyondTheActor($actor, $site, $roles->whereIn('id', $changedRoleIds));
+
+        if ($beyond->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'assignments' => __('capell-admin::site_permissions.role_beyond_yours', [
+                    'roles' => $beyond->map(static fn (Role $role): string => RoleLabel::label($role->name))->unique()->implode(', '),
+                ]),
+            ]);
+        }
     }
 
-    private function reconcileRows(Site $site, SyncSitePermissionsData $input): bool
+    private function reconcileRows(Site $site, SyncSitePermissionsData $input, ?int $onlyUserId = null): bool
     {
         $userModel = $this->userModelClass();
         $modelType = (new $userModel)->getMorphClass();
@@ -302,7 +318,7 @@ final class SyncSitePermissionsAction
         }
 
         $existing = [];
-        foreach ($this->currentRows($site, lock: true) as $row) {
+        foreach ($this->currentRows($site, lock: true, onlyUserId: $onlyUserId) as $row) {
             $existing[$row['model_id'] . ':' . $row['role_id'] . ':' . $row['model_type']] = $row;
         }
 
@@ -329,13 +345,14 @@ final class SyncSitePermissionsAction
     }
 
     /** @return list<array{model_id: int, role_id: int, model_type: string}> */
-    private function currentRows(Site $site, bool $lock = false): array
+    private function currentRows(Site $site, bool $lock = false, ?int $onlyUserId = null): array
     {
         $userModel = $this->userModelClass();
 
         return array_values(DB::table($this->modelHasRolesTable())
             ->where($this->teamColumn(), $site->getKey())
             ->whereIn('model_type', array_values(array_unique([$userModel, (new $userModel)->getMorphClass()])))
+            ->when($onlyUserId !== null, fn ($query) => $query->where('model_id', $onlyUserId))
             ->orderBy('model_id')->orderBy('role_id')->orderBy('model_type')
             ->when($lock, fn ($query) => $query->lockForUpdate())
             ->get(['model_id', 'role_id', 'model_type'])

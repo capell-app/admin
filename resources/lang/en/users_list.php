@@ -14,6 +14,7 @@ return [
         'active' => 'Active',
         'no_admin_access' => 'No admin access',
     ],
+    'no_site_yet' => 'Cannot open any site yet',
     'tiles' => [
         'super_admins' => 'Super admins',
         'editors' => 'Editors',
@@ -74,6 +75,8 @@ return [
             'how_sign_in' => 'After signing in, open your profile and set up two-factor sign-in.',
         ],
     ],
+    'account_not_yours_to_change' => 'You cannot change this account. Ask a super admin to make the change.',
+    'role_beyond_yours' => 'You cannot change this account, because it has a role that allows more than yours: :roles.',
     'protection' => [
         'own_account' => 'You cannot delete your own account. Ask another super admin to do it.',
         'last_super_admin' => 'This would remove the last super admin, and nobody could manage the site. Give someone else the Super admin role first.',

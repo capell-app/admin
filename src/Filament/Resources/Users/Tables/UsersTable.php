@@ -16,6 +16,7 @@ use Capell\Admin\Filament\Resources\Users\Actions\UserAccountActions;
 use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Support\Bridges\UserResourceBridgeResolver;
 use Capell\Admin\Support\Users\HiddenRoles;
+use Capell\Admin\Support\Users\OutrankingRoles;
 use Capell\Admin\Support\Users\RoleLabel;
 use Capell\Admin\Support\Users\SuperAdminProtection;
 use Capell\Admin\Support\Users\UserListState;
@@ -55,9 +56,10 @@ class UsersTable implements TableConfigurator
         $userModel = self::userModel($table);
         $tracksTwoFactor = $userModel instanceof Model && UserListState::tracksTwoFactor($userModel);
         $tracksLastSignIn = $userModel instanceof Model && UserListState::tracksLastSignIn($userModel);
-        // Read once per render so the status column costs two queries, not two per row.
+        // Read once per render so the status column costs three queries, not three per row.
         $pendingEmails = null;
         $adminAccessIds = false;
+        $noSiteIds = null;
 
         return ListKit::collapsibleFilters($table)
             ->columns([
@@ -71,10 +73,11 @@ class UsersTable implements TableConfigurator
                 TextColumn::make('roles.name')
                     ->label(__('capell-admin::table.role'))
                     ->state(fn (Model $record): array => $record instanceof Authenticatable
-                        ? array_values(array_filter(
+                        // Someone holding a role on several sites has it once per site; name it once.
+                        ? array_values(array_unique(array_filter(
                             resolve(UserAccess::class)->roleNames($record),
                             static fn (string $name): bool => ! HiddenRoles::isHidden($name),
-                        ))
+                        )))
                         : [])
                     ->formatStateUsing(fn (string $state): string => RoleLabel::label($state))
                     ->badge()
@@ -100,6 +103,13 @@ class UsersTable implements TableConfigurator
                     ->formatStateUsing(fn (string $state): string => UserAccountStatus::from($state)->label())
                     ->color(fn (string $state): string => UserAccountStatus::from($state)->color())
                     ->badge()
+                    ->description(function (Model $record) use (&$noSiteIds): ?string {
+                        $noSiteIds ??= UserListState::noSiteUserIds($record);
+
+                        return isset($noSiteIds[(string) $record->getKey()])
+                            ? (string) __('capell-admin::users_list.no_site_yet')
+                            : null;
+                    })
                     ->toggleable(),
                 ...($tracksTwoFactor ? [
                     IconColumn::make('two_factor')
@@ -182,7 +192,10 @@ class UsersTable implements TableConfigurator
             ])
             ->recordActions([
                 ...self::extenderRecordActions(),
-                EditAction::make()->label(__('capell-admin::button.edit_user')),
+                EditAction::make()
+                    ->label(__('capell-admin::button.edit_user'))
+                    ->authorizationTooltip()
+                    ->authorizationMessage(fn (Model $record): ?string => OutrankingRoles::notice(auth()->user(), $record)),
                 UserAccountActions::group(),
             ])
             ->toolbarActions([

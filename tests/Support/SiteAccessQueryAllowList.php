@@ -119,6 +119,14 @@ final class SiteAccessQueryAllowList
                 'grantToRolesCreatedSince|$roleModel::query()->where(\'name\', $roleName)->where(\'guard_name\', $guard)->first()',
                 'recordRoleGrant|' . DB::class . '::table($table)->insertOrIgnore([\'permission\' => $permission, \'guard_name\' => $guard, \'role_name\' => $roleName, \'granted_at\' => now()])',
             ],
+            'packages/admin/src/Actions/GrantAdministratorPackageDefaultsAction.php' => [
+                'give|' . DB::class . '::table($recordTable)->where(\'guard_name\', $guard)->where(\'role_name\', $roleName)->pluck(\'permission\')->all()',
+                'give|' . DB::class . '::table($recordTable)->insertOrIgnore([\'permission\' => $permission, \'guard_name\' => $guard, \'role_name\' => $roleName, \'granted_at\' => now()])',
+                'role|' . Utils::class . '::getRoleModel()::query()->where(\'name\', $name)->where(\'guard_name\', $guard)->get()',
+            ],
+            'packages/admin/src/Actions/Shield/ResolvePackagePermissionsHeldByRoleAction.php' => [
+                'fromPackages|' . DB::class . '::table($table)->where(\'guard_name\', $role->guard_name)->whereIn(\'role_name\', $names)->pluck(\'permission\')->all()',
+            ],
             'packages/admin/src/Actions/AssignPermissionsToRole.php' => [
                 'grantSuperAdminPermissions|$permissionModel::query()->where(\'guard_name\', $guardName)->whereIn(\'name\', $permissions)->pluck($this->modelKeyName($permissionModel))->all()',
                 'grantSuperAdminPermissions|' . Utils::class . "::getRoleModel()::firstOrCreate(['name' => " . Utils::class . '::getSuperAdminName(), \'guard_name\' => $guardName, ' . Utils::class . '::getTenantModelForeignKey() => $tenantId])->permissions()->syncWithoutDetaching($permissionIds)',
@@ -136,7 +144,7 @@ final class SiteAccessQueryAllowList
                 'reconcileRows|' . DB::class . '::table($table)->where($teamColumn, $site->getKey())->where(\'model_type\', $row[\'model_type\'])->where(\'model_id\', $row[\'model_id\'])->where(\'role_id\', $row[\'role_id\'])->delete()',
                 'reconcileRows|' . DB::class . '::table($table)->insert([...$row, $teamColumn => $site->getKey()])',
                 'review|$userModel::query()->whereKey($userIds)->when($lock, fn($query) => $query->lockForUpdate())->get()->keyBy(fn(\Illuminate\Foundation\Auth\User $user): int => (int) $user->getKey())',
-                'currentRows|' . DB::class . '::table($this->modelHasRolesTable())->where($this->teamColumn(), $site->getKey())->whereIn(\'model_type\', array_values(array_unique([$userModel, (new $userModel())->getMorphClass()])))->orderBy(\'model_id\')->orderBy(\'role_id\')->orderBy(\'model_type\')->when($lock, fn($query) => $query->lockForUpdate())->get([\'model_id\', \'role_id\', \'model_type\'])->map(fn(object $row): array => [\'model_id\' => (int) $row->model_id, \'role_id\' => (int) $row->role_id, \'model_type\' => (string) $row->model_type])->all()',
+                'currentRows|' . DB::class . '::table($this->modelHasRolesTable())->where($this->teamColumn(), $site->getKey())->whereIn(\'model_type\', array_values(array_unique([$userModel, (new $userModel())->getMorphClass()])))->when($onlyUserId !== null, fn($query) => $query->where(\'model_id\', $onlyUserId))->orderBy(\'model_id\')->orderBy(\'role_id\')->orderBy(\'model_type\')->when($lock, fn($query) => $query->lockForUpdate())->get([\'model_id\', \'role_id\', \'model_type\'])->map(fn(object $row): array => [\'model_id\' => (int) $row->model_id, \'role_id\' => (int) $row->role_id, \'model_type\' => (string) $row->model_type])->all()',
             ],
             'packages/admin/src/Support/HeaderNavigation/HeaderNavigationAccessResolver.php' => ['roleIdsForSite|' . DB::class . '::table($modelHasRolesTable)->where(\'model_type\', $actor->getMorphClass())->where(\'model_id\', $actor->getKey())->where(function (\Illuminate\Database\Query\Builder $query) use ($teamColumn, $siteId): void {
     $query->whereNull($teamColumn)->orWhere($teamColumn, $siteId);
@@ -152,6 +160,10 @@ final class SiteAccessQueryAllowList
             'packages/admin/src/Actions/Auth/RedeemAdminLoginLinkAction.php' => ['handle|' . DB::class . '::table(' . AdminLoginLinks::class . '::table())', 'forget|' . DB::class . '::table(' . AdminLoginLinks::class . '::table())->where(\'user_id\', $userId)->where(\'token_hash\', $tokenHash)->delete()'],
             // Invitation tokens belong to an account, not to a site.
             'packages/admin/src/Support/Users/InvitationPasswordBroker.php' => ['hasPendingInvitation|' . DB::class . '::table(self::table())->where(\'email\', $user->getEmailForPasswordReset())->exists()', 'revoke|' . DB::class . '::table($table)->where(\'email\', $user->getEmailForPasswordReset())->delete()', 'pendingEmailsQuery|' . DB::class . '::table($table)->selectRaw(\'lower(email) as email\')'],
+            'packages/admin/src/Actions/Users/ResendUserInvitationAction.php' => [
+                // One invited person's own role names for their email; the policy check on that person comes first.
+                'heldRoles|' . DB::class . '::table($pivot)->whereIn(\'model_type\', array_values(array_unique([$user::class, $user->getMorphClass()])))->where(\'model_id\', $user->getKey())->select(\'role_id\')',
+            ],
             'packages/admin/src/Actions/Users/ResolveAdminLocaleForUserAction.php' => ['handle|$user->newQuery()->whereKey($user->getKey())->value(\'preferred_admin_language_id\')'],
             // The Person filter names only accounts that caused activity the actor can already see:
             // the ids come from SiteAccess::current()->query(Activity::class).
@@ -246,6 +258,8 @@ final class SiteAccessQueryAllowList
                 'resolvePageRecord|$query->with([\'blueprint\', \'translations.language\'])',
                 // Filament's Livewire hydrate hook, not Model::hydrate(): it re-authorises the editor on every update.
                 'hydrate|parent::hydrate()',
+                // Filament resolves and authorises this record; only the save time of its own translations is read.
+                'recordSavedAt|$this->record->translations()->latest(\'updated_at\')->first()?->getAttribute(\'updated_at\')',
             ],
             'packages/admin/src/Filament/Resources/Pages/Tables/PagesTable.php' => [
                 // The caller supplies the scoped PageResource query; translation predicates stay correlated to those pages.
@@ -292,6 +306,10 @@ final class SiteAccessQueryAllowList
                 // The supplied page is authorised by its Admin caller; pageUrls is bounded to that exact page morph/key.
                 'fromPage|$page->pageUrls()->get()',
             ],
+            'packages/admin/src/Data/Pages/PageRelationshipCountsData.php' => [
+                // The supplied record is authorised by its Admin caller; only that record's own addresses are counted.
+                'fromPage|$page->pageUrls()->count()',
+            ],
             'packages/admin/src/Filament/Imports/RedirectImporter.php' => [
                 // This is a LanguageSelect query returning global language definitions only; its site predicate exposes no site content or count.
                 'getOptionsFormComponents|$query->whereHas(\'sites\', fn(Illuminate\Contracts\Database\Eloquent\Builder $query): Illuminate\Contracts\Database\Eloquent\Builder => $query->where(' . TableName::class . '::resolve(\'sites\') . \'.id\', $siteId))',
@@ -313,6 +331,12 @@ final class SiteAccessQueryAllowList
             'packages/admin/src/Actions/Users/GrantUserSiteAccessAction.php' => [
                 // The site is only looked up by id so SyncSitePermissionsAction::grant() can authorise the actor for it; a site the actor cannot manage is refused there and nothing is changed.
                 'handle|' . Site::class . '::query()->find((int) $grant[\'site_id\'])',
+            ],
+            'packages/admin/src/Support/Users/UserListState.php' => [
+                // Account keys only, to say who can open no site at all. Scoping either read to the viewer would call
+                // someone with a site the viewer cannot see siteless; the Users list has already chosen whom to show.
+                'noSiteUserIdsQuery|' . DB::class . '::connection($model->getConnectionName())->table($pivot)->where(\'model_type\', $model->getMorphClass())->select(\'model_id\')',
+                'noSiteUserIdsQuery|' . Site::class . "::query()->select('id')",
             ],
             'packages/admin/src/Support/Users/AccountWideRoles.php' => [
                 // Reads only role names assigned with no site (team) value; this is the account-wide role list, not site content.

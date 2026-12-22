@@ -12,7 +12,6 @@ use Capell\Admin\Filament\Components\Forms\ComponentSelect;
 use Capell\Admin\Filament\Components\Forms\ConfiguratorSelect;
 use Capell\Admin\Filament\Components\Forms\ContentStructureSelect;
 use Capell\Admin\Filament\Components\Forms\IconPicker;
-use Capell\Admin\Filament\Components\Forms\Page\PageEditingModeSelect;
 use Capell\Admin\Filament\Components\Forms\Page\UrlParamsRepeater;
 use Capell\Admin\Filament\Components\Forms\RequiredFields;
 use Capell\Core\Actions\Properties\ResolveEffectiveDefinitionsAction;
@@ -24,6 +23,7 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\PropertySet;
 use Capell\Core\Support\Media\ImageSourcePresets;
 use Filament\Forms\Components\Checkbox;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -73,7 +73,7 @@ class PageBlueprintConfigurator extends DefaultBlueprintConfigurator
     }
 
     /**
-     * CAP-0460: attach Property Sets to this Page blueprint, with a raw
+     * Attach Property Sets to this Page blueprint, with a raw
      * per-property override editor. Overrides are clamped against each
      * property's `locked` floor by {@see ResolveEffectiveDefinitionsAction}
      * at read time — this form intentionally does not duplicate that
@@ -227,12 +227,13 @@ class PageBlueprintConfigurator extends DefaultBlueprintConfigurator
     }
 
     /**
-     * What this page type's form offers (body, layout or both), stored in `meta.editing_mode`.
+     * Carries the stored `meta.editing_mode` through a save. There is one editor, so nobody is
+     * offered the choice; seeded page types such as the error page still set it.
      * Call it inside a section whose state path is `meta`.
      */
-    protected function editingModeField(): PageEditingModeSelect
+    protected function editingModeField(): Hidden
     {
-        return PageEditingModeSelect::make(PageEditingMode::META_KEY)->forBlueprint();
+        return Hidden::make(PageEditingMode::META_KEY);
     }
 
     private function settingsTab(): Tab
