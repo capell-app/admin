@@ -11,7 +11,6 @@ use Capell\Core\Support\Media\ImageSourcePresets;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TagsInput;
-use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\View;
@@ -30,10 +29,6 @@ class CoreSettingsSchema implements HasSchema
                 ->schema([
                     View::make('capell-admin::filament.settings.language-setup')
                         ->viewData(fn (): array => ['setup' => BuildLanguageSetupDataAction::run()]),
-                    TextInput::make('default_locale')
-                        ->label(__('capell-admin::form.default_locale'))
-                        ->helperText(__('capell-admin::form.default_locale_helper'))
-                        ->default(config('app.locale')),
                 ]),
             Section::make(__('capell-admin::form.settings_core_image_policy'))
                 ->columnSpanFull()

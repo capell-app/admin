@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Capell\Admin\Actions\Dashboard\ResolveFirstRunStateAction;
+use Capell\Admin\Actions\Users\SeedRolePresetRolesAction;
 use Capell\Admin\Contracts\Pages\PageEditorProvider;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Admin\Filament\Widgets\Dashboard\FirstRunChecklistFilamentWidget;
@@ -13,6 +14,7 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\PageRevision;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
+use Capell\Core\Support\Install\InstallSiteName;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Livewire\Livewire;
@@ -20,6 +22,9 @@ use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 uses(CreatesAdminUser::class)->group('widget');
+
+// An install creates the default roles, and drawing a screen does not.
+beforeEach(fn (): mixed => SeedRolePresetRolesAction::run());
 
 /**
  * @param  array<string, mixed>  $homeAttributes
@@ -286,6 +291,17 @@ it('counts only someone who can open the admin as the team, and shows progress a
 
     expect(firstRunTaskStates()['team'])->toBeTrue();
     Livewire::test(FirstRunChecklistFilamentWidget::class)->assertSeeHtml('aria-valuenow="1"');
+});
+
+it("does not tick the brand name while the site still has the installer's stand-in", function (): void {
+    $this->actingAsAdmin();
+    [$site] = firstRunSite();
+    $site->forceFill(['meta' => [...($site->meta ?? []), 'guided_setup' => ['completed_at' => now()->toIso8601String()]]])->save();
+    expect(firstRunTaskStates()['site'])->toBeTrue();
+
+    $site->update(['name' => InstallSiteName::STAND_IN]);
+
+    expect(firstRunTaskStates()['site'])->toBeFalse();
 });
 
 it('links the live site by its own address, scheme and port', function (): void {

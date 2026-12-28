@@ -128,6 +128,14 @@ class RedirectForm implements FormConfigurator
                                 if (! str_starts_with($value, '/')) {
                                     $fail(__('capell-admin::message.redirect_source_must_start_with_slash'));
                                 }
+
+                                if (ValidateRedirectAction::containsSpace($value)) {
+                                    $fail(__('capell::message.redirect_source_has_space'));
+                                }
+
+                                if (str_contains($value, '?')) {
+                                    $fail(__('capell::message.redirect_source_has_question_mark'));
+                                }
                             },
                         ])
                         ->unique(

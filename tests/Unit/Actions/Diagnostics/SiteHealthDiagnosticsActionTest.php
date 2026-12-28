@@ -55,6 +55,7 @@ it('builds environment readiness checks', function (): void {
 
 it('flags unsafe Laravel environment settings for production hosting', function (): void {
     config()->set('app.key', '');
+    config()->set('app.url', 'https://example.test.com');
     config()->set('app.env', 'local');
     config()->set('app.debug', true);
     config()->set('cache.default', 'database');
@@ -406,3 +407,12 @@ it('observes optimiser work on the configured queue database independently of th
     'application table empty, queue has work' => ['empty', true],
     'application has work, queue table absent' => ['populated', false],
 ]);
+
+it('lists the registered health checks once, with the disk space among them', function (): void {
+    $labels = collect(BuildSiteHealthReportAction::run()->sections())
+        ->flatMap(static fn (DiagnosticSectionData $section): array => $section->checks)
+        ->map(static fn (DiagnosticCheckData $check): string => $check->label);
+
+    expect($labels)->toContain('Disk capacity', 'Activity maintenance lock')
+        ->and($labels->filter(static fn (string $label): bool => $label === 'Package cache'))->toHaveCount(1);
+});

@@ -18,7 +18,9 @@ use Capell\Admin\Filament\Components\Tables\Filters\StatusFilter;
 use Capell\Admin\Filament\Contracts\TableConfigurator;
 use Capell\Admin\Filament\Resources\Themes\Pages\ManageThemes;
 use Capell\Admin\Support\AdminSurfaceLookup;
+use Capell\Admin\Support\Media\RestoredPhotosMessage;
 use Capell\Admin\Support\Themes\ThemeLibraryRuntime;
+use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Theme;
@@ -132,7 +134,7 @@ class ThemesTable implements TableConfigurator
 
                         $scope = $data['scope'] instanceof ThemeActivationScope
                             ? $data['scope']
-                            : (ThemeActivationScope::tryFrom((string) ($data['scope'] ?? '')) ?? ThemeActivationScope::Global);
+                            : (ThemeActivationScope::tryFrom((string) ($data['scope'] ?? '')) ?? ThemeActivationScope::SelectedSites);
                         $rawSiteIds = is_array($data['site_ids'] ?? null) ? $data['site_ids'] : [];
                         $siteIds = array_values(collect($rawSiteIds)
                             ->filter(fn (mixed $siteId): bool => is_numeric($siteId))
@@ -196,6 +198,8 @@ class ThemesTable implements TableConfigurator
                         });
                     }),
                 RestoreBulkAction::make()
+                    ->successNotification(RestoredPhotosMessage::addTo(...))
+                    ->failureNotification(RestoredPhotosMessage::addTo(...))
                     ->authorizeIndividualRecords('restore'),
                 ForceDeleteBulkAction::make(),
             ]);
@@ -219,6 +223,83 @@ class ThemesTable implements TableConfigurator
             'meta' => $meta,
             'admin' => $admin,
         ];
+    }
+
+    /** @return array<int, string> */
+    public static function siteOptions(?string $search = null, int $limit = 50): array
+    {
+        $query = SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->ordered(), 'id');
+
+        if (is_string($search) && $search !== '') {
+            $query->whereLike('name', sprintf('%%%s%%', $search));
+        }
+
+        return $query
+            ->limit($limit)
+            ->pluck('name', 'id')
+            ->all();
+    }
+
+    /**
+     * The sites whose theme this person may change.
+     *
+     * @param  list<int>|null  $ids
+     * @return array<int, string>
+     */
+    public static function switchableSites(?string $search = null, ?array $ids = null, int $limit = 50): array
+    {
+        $query = SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->ordered(), 'id');
+
+        if (is_string($search) && $search !== '') {
+            $query->whereLike('name', sprintf('%%%s%%', $search));
+        }
+
+        if ($ids !== null) {
+            $query->whereKey($ids);
+        }
+
+        return $query->lazy(200)
+            ->filter(fn (Site $site): bool => Gate::allows('update', $site))
+            ->take($limit)
+            ->mapWithKeys(fn (Site $site): array => [(int) $site->getKey() => $site->name])
+            ->all();
+    }
+
+    public static function defaultPreviewSite(): ?Site
+    {
+        $defaultSite = SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->default(), 'id')->first();
+
+        if ($defaultSite instanceof Site) {
+            return $defaultSite;
+        }
+
+        return SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->ordered(), 'id')->first();
+    }
+
+    public static function defaultPreviewPage(?Site $site): ?Page
+    {
+        // Without a language a site has no words to show.
+        if (! $site instanceof Site || ! $site->language instanceof Language) {
+            return null;
+        }
+
+        $home = Page::getSiteHomePage($site);
+        if ($home instanceof Page && Gate::allows('view', $home)) {
+            return $home;
+        }
+
+        $id = array_key_first(self::pageOptions((int) $site->getKey(), limit: 1));
+
+        return $id !== null ? self::findScopedPage((int) $id, $site) : null;
+    }
+
+    public static function findScopedSite(int $siteId): ?Site
+    {
+        if ($siteId <= 0) {
+            return null;
+        }
+
+        return SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->whereKey($siteId), 'id')->first();
     }
 
     /** @return array<int, mixed> */
@@ -351,9 +432,7 @@ class ThemesTable implements TableConfigurator
             Select::make('scope')
                 ->label(__('capell-admin::theme-library.labels.activation_scope'))
                 ->options(fn (): array => self::activationScopeOptions())
-                ->default(fn (): string => self::currentActorCanApplyGlobally()
-                    ? ThemeActivationScope::Global->value
-                    : ThemeActivationScope::SelectedSites->value)
+                ->default(ThemeActivationScope::SelectedSites->value)
                 ->helperText(__('capell-admin::theme-library.help.activation_scope'))
                 ->live()
                 ->required(),
@@ -364,6 +443,7 @@ class ThemesTable implements TableConfigurator
                 ->options(fn (): array => self::siteOptions(limit: 50))
                 ->getSearchResultsUsing(fn (string $search): array => self::siteOptions(search: $search, limit: 50))
                 ->getOptionLabelsUsing(fn (array $values): array => self::siteLabels($values))
+                ->default(fn (): array => self::onlySite())
                 ->helperText(__('capell-admin::theme-library.help.selected_sites'))
                 ->visible(fn (Get $get): bool => self::selectedSitesScope($get('scope')))
                 ->required(fn (Get $get): bool => self::selectedSitesScope($get('scope'))),
@@ -377,19 +457,16 @@ class ThemesTable implements TableConfigurator
             : $scope === ThemeActivationScope::SelectedSites->value;
     }
 
-    /** @return array<int, string> */
-    private static function siteOptions(?string $search = null, int $limit = 50): array
+    /**
+     * With one site there is nothing to choose; with more, the person says which.
+     *
+     * @return list<int>
+     */
+    private static function onlySite(): array
     {
-        $query = SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->ordered(), 'id');
+        $siteIds = array_keys(self::siteOptions(limit: 2));
 
-        if (is_string($search) && $search !== '') {
-            $query->where('name', 'like', sprintf('%%%s%%', $search));
-        }
-
-        return $query
-            ->limit($limit)
-            ->pluck('name', 'id')
-            ->all();
+        return count($siteIds) === 1 ? $siteIds : [];
     }
 
     /** @return array<int, string> */
@@ -406,7 +483,7 @@ class ThemesTable implements TableConfigurator
             ->orderBy((new Page)->getLftName());
 
         if (is_string($search) && $search !== '') {
-            $query->where('name', 'like', sprintf('%%%s%%', $search));
+            $query->whereLike('name', sprintf('%%%s%%', $search));
         }
 
         return $query->with(['blueprint.roleRestrictions', 'site'])->lazy(200)
@@ -464,34 +541,6 @@ class ThemesTable implements TableConfigurator
         return $registry->definition($theme->key)->presetOptions();
     }
 
-    private static function defaultPreviewSite(): ?Site
-    {
-        $defaultSite = SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->default(), 'id')->first();
-
-        if ($defaultSite instanceof Site) {
-            return $defaultSite;
-        }
-
-        return SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->ordered(), 'id')->first();
-    }
-
-    private static function defaultPreviewPage(?Site $site): ?Page
-    {
-
-        if (! $site instanceof Site) {
-            return null;
-        }
-
-        $home = Page::getSiteHomePage($site);
-        if ($home instanceof Page && Gate::allows('view', $home)) {
-            return $home;
-        }
-
-        $id = array_key_first(self::pageOptions((int) $site->getKey(), limit: 1));
-
-        return $id !== null ? self::findScopedPage((int) $id, $site) : null;
-    }
-
     /**
      * @return array<string, string>
      */
@@ -502,10 +551,7 @@ class ThemesTable implements TableConfigurator
         ];
 
         if (self::currentActorCanApplyGlobally()) {
-            return [
-                ThemeActivationScope::Global->value => ThemeActivationScope::Global->getLabel(),
-                ...$options,
-            ];
+            $options[ThemeActivationScope::Global->value] = ThemeActivationScope::Global->getLabel();
         }
 
         return $options;
@@ -516,15 +562,6 @@ class ThemesTable implements TableConfigurator
         $actor = auth()->user();
 
         return $actor instanceof Authenticatable && SiteAccess::forActor($actor)->isGlobal();
-    }
-
-    private static function findScopedSite(int $siteId): ?Site
-    {
-        if ($siteId <= 0) {
-            return null;
-        }
-
-        return SiteAccess::current()->scope(SiteAccess::current()->query(Site::class)->whereKey($siteId), 'id')->first();
     }
 
     private static function findScopedPage(int $pageId, Site $site): ?Page

@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Collection;
 use Override;
+use Spatie\MediaLibrary\HasMedia;
 
 class MediaLibraryImageColumn extends ImageColumn
 {
@@ -83,13 +84,16 @@ class MediaLibraryImageColumn extends ImageColumn
         }
 
         $model = $query instanceof Relation ? $query->getQuery()->getModel() : $query->getModel();
-        $relationshipName = $this->resolveEagerLoadRelationshipName($model);
+        $relationshipNames = array_filter([
+            $this->resolveEagerLoadRelationshipName($model),
+            $this->resolveMediaRelationshipName($model),
+        ]);
 
-        if ($relationshipName === null) {
+        if ($relationshipNames === []) {
             return $query;
         }
 
-        $query->with($relationshipName);
+        $query->with($relationshipNames);
 
         return $query;
     }
@@ -150,7 +154,7 @@ class MediaLibraryImageColumn extends ImageColumn
 
     protected function resolveStateFromOwner(mixed $owner): mixed
     {
-        if ($owner instanceof HasMediaContract) {
+        if ($owner instanceof HasMediaContract || $owner instanceof HasMedia) {
             $url = $owner->getFirstMediaUrl($this->getCollectionName(), $this->getConversionName());
 
             return filled($url) ? $url : null;
@@ -175,6 +179,11 @@ class MediaLibraryImageColumn extends ImageColumn
 
         if ($state instanceof Model && $state->hasAttribute('original_url')) {
             return $state->getAttribute('original_url');
+        }
+
+        // A record is not a picture: handing it on draws a broken image in every row.
+        if ($state instanceof Model) {
+            return null;
         }
 
         return $state;
@@ -209,6 +218,22 @@ class MediaLibraryImageColumn extends ImageColumn
         $conversion = $this->evaluate($this->conversion);
 
         return filled($conversion) ? (string) $conversion : '';
+    }
+
+    /** The media library finds a picture among all of a record's media, so without this each row runs its own query. */
+    protected function resolveMediaRelationshipName(Model $model): ?string
+    {
+        $relationshipParts = array_slice(explode('.', $this->getName()), 0, -1);
+
+        foreach ($relationshipParts as $relationshipPart) {
+            if ($model->hasAttribute($relationshipPart) || ! $model->isRelation($relationshipPart)) {
+                return null;
+            }
+
+            $model = $model->{$relationshipPart}()->getRelated();
+        }
+
+        return $model instanceof HasMedia ? implode('.', [...$relationshipParts, 'media']) : null;
     }
 
     protected function resolveEagerLoadRelationshipName(Model $model): ?string

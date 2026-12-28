@@ -3,6 +3,7 @@
     $relativeStatePath = $getStatePath(false);
     $wireModelAttribute = $applyStateBindingModifiers('wire:model');
     $recordUrl = $getRecordUrl();
+    $otherAddresses = $getOtherAddresses();
 @endphp
 
 @once
@@ -174,17 +175,28 @@
                         </span>
                     @endif
 
-                    <button
-                        type="button"
-                        x-ref="editButton"
-                        aria-label="{{ __('capell-admin::generic.permalink_action_edit_label') }}"
-                        x-on:click.prevent="initModification()"
-                        class="page-title-with-slug-edit-slug hover:border-primary-300 hover:text-primary-600 focus-visible:ring-primary-500 dark:hover:border-primary-600 dark:hover:text-primary-400 ml-2 inline-flex shrink-0 cursor-pointer items-center rounded-sm border border-gray-300 bg-white px-1.5 py-0.5 text-xs leading-none font-medium text-gray-600 transition focus-visible:ring-2 focus-visible:outline-none dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
-                    >
-                        <span>
-                            {{ __('capell-admin::generic.permalink_action_edit') }}
-                        </span>
-                    </button>
+                    @if (! $isDisabled())
+                        <button
+                            type="button"
+                            x-ref="editButton"
+                            aria-label="{{ __('capell-admin::generic.permalink_action_edit_label') }}"
+                            x-on:click.prevent="initModification()"
+                            class="page-title-with-slug-edit-slug hover:border-primary-300 hover:text-primary-600 focus-visible:ring-primary-500 dark:hover:border-primary-600 dark:hover:text-primary-400 ml-2 inline-flex shrink-0 cursor-pointer items-center rounded-sm border border-gray-300 bg-white px-1.5 py-0.5 text-xs leading-none font-medium text-gray-600 transition focus-visible:ring-2 focus-visible:outline-none dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+                        >
+                            <span>
+                                {{ __('capell-admin::generic.permalink_action_edit') }}
+                            </span>
+                        </button>
+                    @endif
+
+                    @if ($otherAddresses !== null)
+                        <a
+                            href="{{ $otherAddresses['url'] }}"
+                            class="hover:text-primary-600 focus-visible:ring-primary-500 dark:hover:text-primary-400 ml-3 shrink-0 text-xs font-medium whitespace-nowrap text-gray-600 underline decoration-gray-300 underline-offset-2 transition focus-visible:ring-2 focus-visible:outline-none dark:text-gray-300"
+                            data-other-addresses
+                            >{{ trans_choice('capell-admin::generic.permalink_other_addresses', $otherAddresses['count'], ['count' => $otherAddresses['count']]) }}</a
+                        >
+                    @endif
 
                     @if ($getSlugLabelPostfix())
                         <span class="ml-0.5 text-gray-400">

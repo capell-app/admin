@@ -19,8 +19,15 @@ use Capell\Admin\Contracts\Extenders\PublishPanelExtender;
 use Capell\Admin\Data\Pages\PublishPanelViewData;
 use Capell\Admin\Data\Pages\PublishVisibilityActionResultData;
 use Capell\Admin\Data\Publishing\PublishReadinessData;
+use Capell\Admin\Filament\Components\Forms\ScheduleDateTimePicker;
+use Capell\Admin\Support\Pages\RecordSaves;
+use Capell\Admin\Support\Publishing\PagesWaitingForReview;
+use Capell\Admin\Support\Publishing\ScheduleTime;
+use Capell\Admin\Support\Publishing\SetupAdviceWarning;
+use Capell\Core\Contracts\Pageable;
 use Capell\Core\Data\Publishing\PublicationTransitionResultData;
 use Capell\Core\Enums\UrlTypeEnum;
+use Capell\Core\EventSourcing\Contracts\EventSourced;
 use Capell\Core\Models\AssetAttachment;
 use Capell\Core\Models\Contracts\Publishable;
 use Capell\Core\Models\Contracts\Statusable;
@@ -29,11 +36,13 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\Publishing\PageReviewGuard;
+use Capell\Core\Support\Publishing\PublishAbility;
+use Capell\Core\Support\Publishing\ReviewableRecords;
 use Carbon\CarbonImmutable;
+use Closure;
 use Filament\Actions\Action;
 use Filament\Actions\Concerns\InteractsWithActions;
 use Filament\Actions\Contracts\HasActions;
-use Filament\Forms\Components\DateTimePicker;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Concerns\InteractsWithSchemas;
 use Filament\Schemas\Contracts\HasSchemas;
@@ -75,6 +84,15 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
     public int $recordId;
 
     /**
+     * The History link opens the page editor's drawer, which only the page editor and
+     * the editors built on it offer, so other publishable records show no link.
+     */
+    public static function linksToHistoryOf(?Model $record): bool
+    {
+        return $record instanceof Page || ($record instanceof EventSourced && ReviewableRecords::includes($record));
+    }
+
+    /**
      * @param  class-string<Model>  $recordClass
      */
     public function mount(string $recordClass, int $recordId): void
@@ -83,10 +101,13 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
         $this->recordId = $recordId;
     }
 
+    /** An editor that does not name its kind of record is the page editor. */
     #[On('page-editor-saved')]
-    public function refreshAfterPageSaved(int $pageId): void
+    public function refreshAfterPageSaved(int $pageId, ?string $recordClass = null): void
     {
-        if (! is_a($this->recordClass, Page::class, true) || $pageId !== $this->recordId) {
+        $recordClass ??= Page::class;
+
+        if ($pageId !== $this->recordId || (! is_a($recordClass, $this->recordClass, true) && ! is_a($this->recordClass, $recordClass, true))) {
             $this->skipRender();
 
             return;
@@ -108,7 +129,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
 
         throw_unless($record instanceof Publishable, InvalidArgumentException::class, 'Publish readiness requires a publishable record.');
 
-        return BuildPublishReadinessAction::run($record);
+        return $this->inRecordContext(static fn (): PublishReadinessData => BuildPublishReadinessAction::run($record));
     }
 
     /**
@@ -133,7 +154,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             'fix' => $this->blockerFix($check),
         ], $checks));
 
-        $findings = BuildPublishingReadinessReportAction::make()->criticalFindings([$record->getKey()])[$record->getKey()] ?? [];
+        $findings = $this->inRecordContext(static fn (): array => BuildPublishingReadinessReportAction::make()->criticalFindings([$record->getKey()]))[$record->getKey()] ?? [];
 
         foreach ($findings as $finding) {
             $check = (string) ($finding->evidence['check'] ?? '');
@@ -181,6 +202,13 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             ->count();
     }
 
+    /** Somebody sent the page for review and nobody has published it since. */
+    #[Computed]
+    public function isWaitingForReview(): bool
+    {
+        return PagesWaitingForReview::includes($this->record());
+    }
+
     /**
      * Extender slots — only Page carries the `PagePublishStateData` contract the
      * `PublishPanelExtender` API expects (workspace/preview info from add-ons), so
@@ -216,9 +244,9 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             ->extraAttributes(['class' => 'whitespace-nowrap'])
             ->requiresConfirmation()
             ->modalHeading(__('capell-admin::publish_panel.publish_now_heading'))
-            ->modalDescription(__('capell-admin::publish_panel.publish_now_description'))
+            ->modalDescription(fn (): string => SetupAdviceWarning::before(SetupAdviceWarning::for($this->record()), (string) __('capell-admin::publish_panel.publish_now_description')))
             ->modalSubmitActionLabel(__('capell-admin::publish_panel.publish_now'))
-            ->visible(fn (): bool => $this->canEdit() && $this->viewData()->isPublishable() && ! $this->viewData()->isLive())
+            ->visible(fn (): bool => $this->canPublish() && ! $this->viewData()->isLive())
             ->action(function (): void {
                 $this->perform(
                     fn (Model&Publishable $record, AuthenticatedUser $actor): PublicationTransitionResultData => PublishRecordAction::run($record, $actor),
@@ -235,17 +263,15 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
                 : __('capell-admin::publish_panel.set_date'))
             ->icon('heroicon-m-calendar')
             ->link()
-            ->visible(fn (): bool => $this->canEdit() && $this->viewData()->isPublishable() && ! $this->viewData()->isExpired())
+            ->visible(fn (): bool => $this->canPublish())
+            ->modalDescription(fn (): ?string => SetupAdviceWarning::for($this->record()))
             ->fillForm(fn (): array => [
                 'publish_at' => $this->viewData()->goesLiveAt?->toDateTimeString(),
             ])
             ->schema([
-                DateTimePicker::make('publish_at')
+                ScheduleDateTimePicker::make('publish_at')
                     ->label(__('capell-admin::publish_panel.schedule'))
-                    ->seconds(false)
-                    ->required()
-                    ->minDate(now())
-                    ->rules(['after:now']),
+                    ->zone(fn (): string => $this->viewData()->timezone),
             ])
             ->action(function (array $data): void {
                 $this->perform(
@@ -255,6 +281,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
                         CarbonImmutable::parse((string) $data['publish_at']),
                     ),
                     'scheduled_publish_notification',
+                    (string) $data['publish_at'],
                 );
             });
     }
@@ -309,7 +336,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             ->color('gray')
             ->button()
             ->extraAttributes(['class' => 'whitespace-nowrap'])
-            ->visible(fn (): bool => $this->canEdit() && $this->viewData()->isPublishable() && $this->viewData()->isLive())
+            ->visible(fn (): bool => $this->canPublish() && $this->viewData()->isLive())
             ->requiresConfirmation()
             ->modalHeading(__('capell-admin::button.unpublish'))
             ->modalDescription(__('capell-admin::message.unpublish_page_confirmation'))
@@ -390,18 +417,18 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
      */
     public function showsActionBar(): bool
     {
-        return $this->canEdit() && ! $this->record() instanceof Page;
+        return $this->canEdit() && ! $this->isPage();
     }
 
-    /**
-     * The History link opens the page editor's drawer, which only the
-     * page editor offers, so other publishable records show no link.
-     */
+    /** The top of a page's form says where it stands and when it goes live, and has every button for that. */
+    public function isPage(): bool
+    {
+        return is_a($this->recordClass, Pageable::class, true);
+    }
+
     public function showsVersionHistoryLink(): bool
     {
-        $record = $this->record();
-
-        return $record instanceof Page;
+        return self::linksToHistoryOf($this->record());
     }
 
     public function pageUrlRecoveryInstruction(): string
@@ -472,6 +499,23 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
         };
     }
 
+    /**
+     * A copy staged for review has its translations and addresses in its workspace, and looks
+     * without any from outside it.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    private function inRecordContext(Closure $callback): mixed
+    {
+        /** @var class-string<Model> $class */
+        $class = $this->recordClass;
+
+        return PageReviewGuard::runForRecordKey($class, $this->recordId, $callback);
+    }
+
     private function record(): Model
     {
         /** @var class-string<Model> $class */
@@ -502,12 +546,9 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
                 'unpublish_at' => $this->viewData()->expiresAt?->toDateTimeString(),
             ])
             ->schema([
-                DateTimePicker::make('unpublish_at')
+                ScheduleDateTimePicker::make('unpublish_at')
                     ->label(__('capell-admin::publish_panel.expires'))
-                    ->seconds(false)
-                    ->required()
-                    ->minDate(now())
-                    ->rules(['after:now']),
+                    ->zone(fn (): string => $this->viewData()->timezone),
             ])
             ->action(function (array $data): void {
                 $this->perform(
@@ -517,13 +558,14 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
                         CarbonImmutable::parse((string) $data['unpublish_at']),
                     ),
                     'scheduled_unpublish_notification',
+                    (string) $data['unpublish_at'],
                 );
             });
     }
 
     private function canEditUnpublishDate(): bool
     {
-        return $this->canEdit() && $this->viewData()->isPublishable() && ($this->viewData()->isLive() || $this->viewData()->isScheduled());
+        return $this->canPublish() && ($this->viewData()->isLive() || $this->viewData()->isScheduled());
     }
 
     private function actor(): ?AuthenticatedUser
@@ -550,13 +592,24 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
         return $user instanceof AuthenticatedUser && Gate::forUser($user)->allows('update', $this->record());
     }
 
+    /** The same question the server asks before it puts a record live, schedules it or takes it down. */
+    private function canPublish(): bool
+    {
+        $user = $this->actor();
+
+        return $user instanceof AuthenticatedUser
+            && $this->canEdit()
+            && $this->viewData()->isPublishable()
+            && PublishAbility::allows($user, $this->record());
+    }
+
     /**
-     * Resolve the actor, run the given publish mutation against the record, and —
-     * only when it changed — refresh.
+     * Resolve the actor, run the given publish mutation against the record, and
+     * refresh when it changed or say so when it was refused.
      *
      * @param  callable(Model&Publishable, AuthenticatedUser): (PublicationTransitionResultData|PublishVisibilityActionResultData)  $runner
      */
-    private function perform(callable $runner, string $messageKey): void
+    private function perform(callable $runner, string $messageKey, ?string $scheduledFor = null): void
     {
         $actor = $this->actor();
 
@@ -570,23 +623,37 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
             return;
         }
 
-        $this->afterChange($runner($record, $actor), $messageKey);
+        $before = $this->inRecordContext(static fn (): int => RecordSaves::latest($record));
+        $result = $runner($record, $actor);
+        $after = $this->inRecordContext(fn (): int => RecordSaves::latest($this->record()));
+
+        $this->afterChange($result, $messageKey, $scheduledFor);
+
+        if ($after !== $before) {
+            $this->dispatch('editor-record-changed-here', recordId: $this->recordId, before: $before, after: $after);
+        }
     }
 
     private function invalidateComputedState(): void
     {
-        unset($this->viewData, $this->readiness, $this->extensions, $this->blockers, $this->imagesMissingAlt);
+        unset($this->viewData, $this->readiness, $this->extensions, $this->blockers, $this->imagesMissingAlt, $this->isWaitingForReview);
     }
 
     private function afterChange(
         PublicationTransitionResultData|PublishVisibilityActionResultData $result,
         string $messageKey,
+        ?string $scheduledFor = null,
     ): void {
         $changed = $result instanceof PublicationTransitionResultData
             ? $result->changed()
             : $result->changed;
 
         if (! $changed) {
+            Notification::make()
+                ->warning()
+                ->title(__('capell-admin::message.publication_change_refused'))
+                ->send();
+
             return;
         }
 
@@ -594,6 +661,7 @@ final class PublishStatusPanel extends Component implements HasActions, HasSchem
 
         Notification::make()
             ->title(__('capell-admin::message.' . $messageKey))
+            ->body($scheduledFor === null ? null : ScheduleTime::confirm(CarbonImmutable::parse($scheduledFor), $this->viewData()->timezone))
             ->success()
             ->send();
 

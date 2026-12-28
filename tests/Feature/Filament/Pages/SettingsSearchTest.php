@@ -23,11 +23,11 @@ beforeEach(function (): void {
 
 it('finds a setting by its label and links to the tab it is on', function (): void {
     $search = Livewire::test(SettingsPage::class)
-        ->set('settingsSearch', mb_strtolower((string) __('capell-admin::form.default_locale')))
+        ->set('settingsSearch', mb_strtolower((string) __('capell-admin::form.allowed_image_sources')))
         ->assertSuccessful()
-        ->assertSeeHtml('data-settings-search-result="core.default_locale"');
+        ->assertSeeHtml('data-settings-search-result="core.allowed_image_sources"');
 
-    $result = collect($search->instance()->settingsSearchResults())->firstWhere('key', 'core.default_locale');
+    $result = collect($search->instance()->settingsSearchResults())->firstWhere('key', 'core.allowed_image_sources');
 
     expect(str_starts_with((string) $result->url, SettingsPage::getUrl(['tab' => 'core']) . '#'))->toBeTrue()
         ->and($result->advanced)->toBeFalse();
@@ -37,7 +37,7 @@ it('finds a setting by words from its help text and says it sits under Advanced'
     $search = Livewire::test(SettingsPage::class)
         ->set('settingsSearch', 'local paths')
         ->assertSeeHtml('data-settings-search-result="core.allow_relative_image_urls"')
-        ->assertDontSeeHtml('data-settings-search-result="core.default_locale"');
+        ->assertDontSeeHtml('data-settings-search-result="core.allowed_image_sources"');
 
     $result = collect($search->instance()->settingsSearchResults())->firstWhere('key', 'core.allow_relative_image_urls');
 

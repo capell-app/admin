@@ -6,9 +6,14 @@ namespace Capell\Admin\Filament\Components\Forms\Editor;
 
 use Capell\Admin\Actions\GetTextImageLimitAction;
 use Capell\Admin\Filament\Components\Forms\Editor\Concerns\PublishesDraftImages;
+use Capell\Admin\Support\Editor\StoredHtml\StoredHtmlDocument;
+use Capell\Admin\Support\Editor\StoredHtml\StoredHtmlPlugin;
+use Capell\Admin\Support\Editor\StoredHtml\StoredHtmlStateCast;
 use Filament\Actions\Action;
 use Filament\Forms;
+use Filament\Forms\Components\RichEditor\StateCasts\RichEditorStateCast;
 use Filament\Forms\Components\RichEditor\ToolbarButtonGroup;
+use Filament\Schemas\Components\StateCasts\Contracts\StateCast;
 use Override;
 
 class RichEditor extends Forms\Components\RichEditor
@@ -24,7 +29,39 @@ class RichEditor extends Forms\Components\RichEditor
             ->textColors([])
             ->refuseLostImages()
             ->tools([ImageBox::tool()])
+            ->plugins([new StoredHtmlPlugin])
             ->extraAttributes(static fn (self $component): array => ImageBox::pastedPhotoAttributes($component), merge: true);
+    }
+
+    /** @return array<StateCast> */
+    #[Override]
+    public function getDefaultStateCasts(): array
+    {
+        return array_map(
+            fn (StateCast $cast): StateCast => $cast instanceof RichEditorStateCast ? new StoredHtmlStateCast($this) : $cast,
+            parent::getDefaultStateCasts(),
+        );
+    }
+
+    /** Text that arrives while the form is open is not stored text, so the editor writes it. */
+    #[Override]
+    public function callAfterStateUpdated(bool $shouldBubbleToParents = true): static
+    {
+        $this->readTypedText();
+
+        return parent::callAfterStateUpdated($shouldBubbleToParents);
+    }
+
+    /** Text that is not yet a document of the editor becomes one, without a note of how it was written. */
+    public function readTypedText(): static
+    {
+        $state = $this->getRawState();
+
+        if (is_string($state)) {
+            $this->rawState(StoredHtmlDocument::typed(new StoredHtmlStateCast($this)->read($state)));
+        }
+
+        return $this;
     }
 
     /** The largest photo that would really arrive, whichever of the site's limits is the smallest. */

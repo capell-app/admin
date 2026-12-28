@@ -29,6 +29,8 @@ class PublishPanelViewData extends Data
         public readonly ?bool $enabled = null,
         // false for Statusable-only records that have no publish lifecycle.
         public readonly bool $publishable = true,
+        // The zone people read and choose this record's publishing dates in.
+        public readonly string $timezone = 'UTC',
     ) {}
 
     public function isStatusable(): bool
@@ -49,6 +51,12 @@ class PublishPanelViewData extends Data
     public function isLive(): bool
     {
         return $this->status === PublishPanelStatusEnum::published;
+    }
+
+    /** Live by its dates and not switched off, so visitors can see it. */
+    public function isOnSite(): bool
+    {
+        return $this->isLive() && (! $this->isStatusable() || $this->isEnabled());
     }
 
     public function isScheduled(): bool

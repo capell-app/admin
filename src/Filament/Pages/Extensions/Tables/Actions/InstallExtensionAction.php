@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\Pages\Extensions\Tables\Actions;
 
+use Capell\Admin\Actions\Extensions\DescribeExtensionAccessAction;
 use Capell\Admin\Actions\Extensions\PrepareInstalledExtensionReloadAction;
+use Capell\Admin\Actions\Extensions\PutExtensionFilesInPlaceForOwnerAction;
 use Capell\Admin\Filament\Pages\Extensions\Tables\ExtensionRecord;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
-use Capell\Core\Actions\InstallPackageAction;
+use Capell\Core\Actions\Extensions\InstallAndSetUpExtensionAction;
 use Capell\Core\Actions\Permissions\SyncAdminPermissionsAfterExtensionInstallAction;
 use Capell\Core\Data\PackageData;
+use Capell\Core\Data\Permissions\AddedExtensionsData;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Support\Icons\Heroicon;
@@ -42,8 +45,9 @@ final class InstallExtensionAction
                 }
 
                 try {
-                    InstallPackageAction::run($package);
-                    $permissionsSynced = SyncAdminPermissionsAfterExtensionInstallAction::run();
+                    $added = AddedExtensionsData::before([$package]);
+                    $unfinished = InstallAndSetUpExtensionAction::run($package);
+                    $sync = SyncAdminPermissionsAfterExtensionInstallAction::run($added);
                     PrepareInstalledExtensionReloadAction::run();
                 } catch (Throwable $throwable) {
                     Notification::make('extension-install-failed')
@@ -57,22 +61,33 @@ final class InstallExtensionAction
                     return;
                 }
 
-                Notification::make('extension-installed')
-                    ->title(__('capell-admin::message.extension_installed', [
-                        'extension' => ExtensionRecord::label($record),
-                    ]))
-                    ->body(__('capell-admin::message.extension_installed_body'))
-                    ->success()
-                    ->send();
+                if ($unfinished !== null) {
+                    Notification::make('extension-setup-unfinished')
+                        ->title(__('capell-admin::message.extension_install_failed', ['extension' => ExtensionRecord::label($record)]))
+                        ->body($unfinished)
+                        ->warning()
+                        ->persistent()
+                        ->send();
+                } else {
+                    Notification::make('extension-installed')
+                        ->title(__('capell-admin::message.extension_installed', [
+                            'extension' => ExtensionRecord::label($record),
+                        ]))
+                        ->body(trim(__('capell-admin::message.extension_installed_body') . ' ' . e(DescribeExtensionAccessAction::run($sync->access) ?? '')))
+                        ->success()
+                        ->send();
+                }
 
-                if (! $permissionsSynced) {
+                if (! $sync->synced) {
                     Notification::make('extension-permissions-sync-failed')
                         ->title(__('capell-admin::message.extension_permissions_sync_failed', ['extension' => ExtensionRecord::label($record)]))
-                        ->body(__('capell-admin::message.extension_permissions_sync_failed_body', ['command' => SyncAdminPermissionsAfterExtensionInstallAction::RECOVERY_COMMAND]))
+                        ->body(__('capell-admin::message.extension_permissions_sync_failed_body', ['command' => SyncAdminPermissionsAfterExtensionInstallAction::recoveryCommand($added)]))
                         ->warning()
                         ->persistent()
                         ->send();
                 }
+
+                PutExtensionFilesInPlaceForOwnerAction::run();
 
                 $livewire->redirect(ExtensionsPage::getUrl(), navigate: false);
             });

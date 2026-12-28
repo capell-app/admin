@@ -10,6 +10,7 @@ use Capell\Admin\Data\Pages\PageEditorScratchDraftResultData;
 use Capell\Admin\Enums\PageEditorLockOperation;
 use Capell\Admin\Enums\PageEditorScratchDraftStatus;
 use Capell\Core\Actions\EditorScratchDrafts\SaveEditorScratchDraftAction;
+use Capell\Core\Casts\OrderedJson;
 use Capell\Core\Models\EditorScratchDraft;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Carbon\CarbonImmutable;
@@ -34,8 +35,11 @@ final class SavePageEditorScratchDraftAction
             return new PageEditorScratchDraftResultData(PageEditorScratchDraftStatus::Unauthorized);
         }
 
-        return $input->page->getConnection()->transaction(function () use ($input): PageEditorScratchDraftResultData {
-            SiteAccess::forActor($input->user)->query($input->page::class)->whereKey($input->page->getKey())->lockForUpdate()->firstOrFail();
+        // Asked before the transaction starts, so that the lock is the first thing in it: see LockPageDraftAction.
+        $page = SiteAccess::forActor($input->user)->query($input->page::class)->whereKey($input->page->getKey())->lockForUpdate();
+
+        return $input->page->getConnection()->transaction(function () use ($input, $page): PageEditorScratchDraftResultData {
+            $page->firstOrFail();
 
             return $this->saveLocked($input);
         });
@@ -65,7 +69,7 @@ final class SavePageEditorScratchDraftAction
                 ->first();
 
             if ($unchanged instanceof EditorScratchDraft) {
-                $unchanged->expires_at = CarbonImmutable::now('UTC')->addMinutes(SaveEditorScratchDraftAction::DEFAULT_TTL_MINUTES);
+                $unchanged->expires_at = CarbonImmutable::now('UTC')->addMinutes(SaveEditorScratchDraftAction::KEPT_TTL_MINUTES);
                 $unchanged->save();
 
                 return new PageEditorScratchDraftResultData(PageEditorScratchDraftStatus::Saved, 0, $input->expectedRevision);
@@ -79,23 +83,23 @@ final class SavePageEditorScratchDraftAction
                 locale: $input->locale,
                 context: $input->context,
                 payload: $input->payload,
+                ttlMinutes: SaveEditorScratchDraftAction::KEPT_TTL_MINUTES,
             );
 
             return new PageEditorScratchDraftResultData(PageEditorScratchDraftStatus::Saved, 1, $draft->revision);
         }
 
         $identity = $this->identity($input, $input->user);
-        $payload = json_encode($input->payload, JSON_THROW_ON_ERROR);
-        $hash = hash('sha256', $payload);
+        $hash = hash('sha256', json_encode($input->payload, JSON_THROW_ON_ERROR));
         $revision = (string) Str::uuid();
         $now = CarbonImmutable::now('UTC');
         $values = [
-            'payload' => $payload,
+            'payload' => OrderedJson::encode($input->payload),
             'content_hash' => $hash,
             'revision' => $revision,
             'previous_revision' => $input->expectedRevision,
             'saved_at' => $now,
-            'expires_at' => $now->addMinutes(SaveEditorScratchDraftAction::DEFAULT_TTL_MINUTES),
+            'expires_at' => $now->addMinutes(SaveEditorScratchDraftAction::KEPT_TTL_MINUTES),
             'updated_at' => $now,
         ];
         if ($input->expectedRevision === null) {

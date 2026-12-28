@@ -5,14 +5,15 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Components\Forms;
 
 use Capell\Admin\Support\Enums\EnumPresentationRegistry;
+use Capell\Admin\Support\Media\LibraryUploadRule;
 use Capell\Core\Enums\ImageSourceType;
 use Capell\Core\Settings\CoreSettings;
 use Capell\Core\Support\Media\ImageSourcePolicyResolver;
 use Capell\Core\Support\Media\ImageSourcePresets;
 use Capell\Core\Support\Media\ImageUrlPolicy;
-use Capell\Core\Support\Media\StorableUploadRule;
 use Closure;
 use Filament\Actions\Action;
+use Filament\Forms\Components\BaseFileUpload;
 use Filament\Forms\Components\Field;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
@@ -29,6 +30,22 @@ use Throwable;
 
 class ImageSourcePicker extends Group
 {
+    /**
+     * Change opens the file box of the picture it stands under, where there is one. It has to happen while the browser
+     * still counts the click: it opens no file box for an answer from the server that comes later. A click that comes
+     * before the upload box has loaded waits for it, as long as the browser counts it.
+     */
+    protected const string OPEN_FILE_BOX = <<<'JS'
+        const picker = $el.closest('[data-image-source-picker]')
+        const shown = (selector) => [...(picker?.querySelectorAll(selector) ?? [])].find((element) => element.offsetParent !== null)
+        const open = () => {
+            const box = shown('.filepond--root')
+            if (box) box.querySelector('input[type=file]')?.click()
+            else if (shown('[x-load] input[type=file]') && navigator.userActivation?.isActive) setTimeout(open, 50)
+        }
+        open()
+        JS;
+
     protected string $mediaName = 'image';
 
     protected string $sourceStatePath = 'image_source';
@@ -39,6 +56,8 @@ class ImageSourcePicker extends Group
     protected string $defaultSource = 'auto';
 
     protected bool $isCompact = false;
+
+    protected bool $mediaFieldOnlyUploads = false;
 
     #[Override]
     public static function make(array|Closure|string $schema = []): static
@@ -106,11 +125,12 @@ class ImageSourcePicker extends Group
     /**
      * A narrow sidebar version: Add image until there is one, the source choice
      * only after it is clicked, and once an image is set just its preview with
-     * Change and Remove.
+     * Change and Remove. Change opens the file box at once.
      */
     public function compact(bool $condition = true): static
     {
         $this->isCompact = $condition;
+        $this->extraAttributes(['data-image-source-picker' => $condition], merge: true);
         $this->rebuildImageSourceSchema();
 
         return $this;
@@ -155,6 +175,9 @@ class ImageSourcePicker extends Group
                 ->label(Str::headline($this->mediaName));
         }
 
+        // Core's own media field only uploads. A package can bind one that also lets people pick from Media.
+        $this->mediaFieldOnlyUploads = $mediaField instanceof BaseFileUpload;
+
         $fields = [
             $this->sourceSelector($typePath, $defaultSource),
             TextInput::make($urlPath)
@@ -176,9 +199,12 @@ class ImageSourcePicker extends Group
                 ->columnSpanFull(),
             FileUpload::make($uploadPath)
                 ->label(__('capell-admin::form.image_source_upload'))
-                ->image()
+                ->acceptedFileTypes(LibraryUploadRule::PICTURE_TYPES)
+                ->validationMessages(['mimetypes' => __('capell-admin::media.upload_picture_types')])
                 // This file is served from the site origin, so an SVG must be a static drawing.
-                ->rule(new StorableUploadRule)
+                ->rule(new LibraryUploadRule)
+                ->maxSize(LibraryUploadRule::maximumKilobytes())
+                ->helperText(__('capell-admin::media.upload_file_limit', ['limit' => LibraryUploadRule::maximumSize()]))
                 ->disk('public')
                 ->directory('capell/image-sources')
                 ->visibility('public')
@@ -253,6 +279,8 @@ class ImageSourcePicker extends Group
                     ->link()
                     ->size('sm')
                     ->visible(static fn (Get $get): bool => ! $isChoosing($get) && $hasImage($get))
+                    // Filament keeps `x-on:click` for itself, and drops one that is given here.
+                    ->extraAttributes(['x-on:click.capture' => self::OPEN_FILE_BOX])
                     ->action(static fn (Set $set): mixed => $set($choosingPath, true)),
                 Action::make('cancelImage')
                     ->label(__('capell-admin::button.cancel'))
@@ -328,9 +356,13 @@ class ImageSourcePicker extends Group
 
         return collect($this->allowedSources)
             ->sortBy(static fn (ImageSourceType $source): int => in_array($source, $order, true) ? (int) array_search($source, $order, true) : count($order))
-            ->mapWithKeys(static fn (ImageSourceType $source): array => [$source->value => match ($source) {
-                ImageSourceType::Media => (string) __('capell-admin::form.image_source_option_media'),
-                ImageSourceType::Upload => (string) __('capell-admin::form.image_source_option_upload'),
+            ->mapWithKeys(fn (ImageSourceType $source): array => [$source->value => match ($source) {
+                ImageSourceType::Media => $this->mediaFieldOnlyUploads
+                    ? (string) __('capell-admin::media_usage.upload_photo')
+                    : (string) __('capell-admin::form.image_source_option_media'),
+                ImageSourceType::Upload => $this->mediaFieldOnlyUploads && in_array(ImageSourceType::Media, $this->allowedSources, true)
+                    ? (string) __('capell-admin::media_usage.upload_file_only')
+                    : (string) __('capell-admin::form.image_source_option_upload'),
                 ImageSourceType::Url => (string) __('capell-admin::form.image_source_option_url'),
                 default => resolve(EnumPresentationRegistry::class)->label($source),
             }])

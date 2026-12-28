@@ -2,13 +2,21 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Actions\Pages\PublishPageDraftAction;
 use Capell\Admin\Actions\Pages\SavePageEditorScratchDraftAction;
 use Capell\Admin\Data\Pages\PageEditorScratchDraftInputData;
 use Capell\Admin\Support\Pages\PageCreationRecovery;
+use Capell\Admin\Tests\Fixtures\Publishing\HeldDraftPart;
+use Capell\Core\Actions\PageDrafts\SavePageDraftAction;
+use Capell\Core\Contracts\PageDrafts\PageDraftPart;
+use Capell\Core\Exceptions\PageDraftSavedMeanwhileException;
 use Capell\Core\Models\EditorScratchDraft;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageDraft;
 use Capell\Core\Models\Site;
+use Capell\Tests\Fixtures\Models\User;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -110,3 +118,104 @@ it('serialises first-page recovery writes behind the site deletion lock', functi
         DB::purge('recovery_site_deleter');
     }
 })->with([false, true]);
+
+/** Runs the test on two connections of its own, outside any transaction of the suite. */
+function onTwoConnections(Closure $test): void
+{
+    requireEditorRaceDatabase();
+
+    DB::connection()->getSchemaBuilder()->hasTable('pages');
+    $previous = DB::getDefaultConnection();
+    config()->set('database.connections.draft_first', config('database.connections.' . $previous));
+    config()->set('database.connections.draft_second', config('database.connections.' . $previous));
+    DB::setDefaultConnection('draft_first');
+
+    try {
+        Gate::before(static fn (): bool => true);
+        $user = test()->actingAsUser()->authenticatedUser();
+        $page = Page::factory()->withTranslations()->createOne(['name' => 'Live', 'visible_from' => now()->subDay()]);
+        $user->assignedSiteIds = collect([(int) $page->site_id]);
+        $test($page, $user);
+    } finally {
+        foreach (['draft_first', 'draft_second'] as $connection) {
+            DB::connection($connection)->rollBack(0);
+        }
+
+        DB::table('page_drafts')->delete();
+        DB::setDefaultConnection($previous);
+        DB::purge('draft_first');
+        DB::purge('draft_second');
+    }
+}
+
+it('sees a colleague’s newer draft of a page even when this save began reading before it', function (): void {
+    onTwoConnections(function (Page $page, User $user): void {
+        $opened = SavePageDraftAction::run($page, $user, ['form' => ['name' => 'Opened']], null);
+
+        // The database shows a transaction everything as it was at its first read. MariaDB from 11.6.2 on refuses to lock
+        // what somebody changed since, and ends the transaction; work that is tried again then meets the newer draft.
+        $afterItRead = static function (Closure $colleague, Closure $work): mixed {
+            $saved = false;
+
+            return DB::transaction(static function () use ($colleague, $work, &$saved): mixed {
+                PageDraft::query()->count();
+
+                if (! $saved) {
+                    DB::setDefaultConnection('draft_second');
+                    $colleague();
+                    DB::setDefaultConnection('draft_first');
+                    $saved = true;
+                }
+
+                return $work();
+            }, 2);
+        };
+
+        $colleagueSaves = static fn (string $name, string $revision): Closure => static fn (): mixed => SavePageDraftAction::run($page->fresh(), $user, ['form' => ['name' => $name]], $revision);
+        $save = static fn (): mixed => SavePageDraftAction::run($page, $user, ['form' => ['name' => 'Older']], $opened->revision);
+
+        expect(fn (): mixed => $afterItRead($colleagueSaves('Newer', $opened->revision), $save))->toThrow(PageDraftSavedMeanwhileException::class);
+
+        $newer = PageDraft::query()->sole();
+        $publish = static fn (): mixed => PublishPageDraftAction::run($page, $user, $newer->revision);
+
+        expect($newer->parts)->toBe(['form' => ['name' => 'Newer']])
+            ->and(fn (): mixed => $afterItRead($colleagueSaves('Newest', $newer->revision), $publish))->toThrow(PageDraftSavedMeanwhileException::class)
+            ->and(PageDraft::of($page)?->parts)->toBe(['form' => ['name' => 'Newest']]);
+    });
+});
+
+it('makes a second save of a draft wait for the first', function (): void {
+    onTwoConnections(function (Page $page, User $user): void {
+        $second = DB::connection('draft_second');
+        $second->beginTransaction();
+        $second->table('pages')->where('id', $page->id)->lockForUpdate()->first();
+        DB::statement('SET SESSION innodb_lock_wait_timeout=1');
+
+        expect(fn (): mixed => SavePageDraftAction::run($page, $user, ['form' => ['name' => 'Mine']], null))->toThrow(QueryException::class)
+            ->and(PageDraft::query()->count())->toBe(0);
+        $second->rollBack();
+
+        expect(SavePageDraftAction::run($page, $user, ['form' => ['name' => 'Mine']], null)?->parts)->toBe(['form' => ['name' => 'Mine']]);
+    });
+});
+
+it('publishes the whole draft once when the database stops the first try', function (): void {
+    onTwoConnections(function (Page $page, User $user): void {
+        $tries = 0;
+        $part = new HeldDraftPart('name', static function () use (&$tries): void {
+            throw_if(++$tries === 1, DeadlockException::class, 'Deadlock found when trying to get lock');
+        });
+        app()->instance('test.draft.name', $part);
+        app()->tag(['test.draft.name'], PageDraftPart::TAG);
+
+        $draft = SavePageDraftAction::run($page, $user, ['name' => ['from' => 'Live', 'to' => 'Drafted']], null);
+
+        PublishPageDraftAction::run($page, $user, $draft->revision);
+
+        expect($tries)->toBe(2)
+            ->and($page->refresh()->name)->toBe('Drafted')
+            ->and(PageDraft::query()->count())->toBe(0)
+            ->and(DB::table('stored_events')->where('aggregate_uuid', $page->uuid)->count())->toBe(2);
+    });
+});

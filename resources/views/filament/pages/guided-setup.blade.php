@@ -1,3 +1,7 @@
+@php
+    use Capell\Admin\Enums\SaveButtonEnum;
+@endphp
+
 <x-filament-panels::page>
     @if ($created)
         {{-- The last step: publish, change a line, bring the earlier version back. Each row ticks itself from the page's history. --}}
@@ -13,7 +17,7 @@
                 [
                     'key' => 'edit',
                     'title' => __('capell-admin::setup.try_it_edit_title', ['page' => $tryIt['pageName']]),
-                    'help' => __('capell-admin::setup.try_it_edit_help'),
+                    'help' => __('capell-admin::setup.try_it_edit_help', ['save' => SaveButtonEnum::Save->getLabel()]),
                     'done' => $state->edited,
                     'url' => $tryIt['editUrl'],
                     'label' => __('capell-admin::setup.try_it_edit_action'),
@@ -309,18 +313,22 @@
                     </ul>
                 </x-filament::section>
 
-                <div style="display: grid; gap: 0.5rem">
+                <form
+                    wire:submit="createSamplePage"
+                    style="display: grid; gap: 1rem"
+                >
+                    {{ $this->developerForm }}
                     <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('capell-admin::setup.developer_sample_help') }}</p>
                     <div>
                         <x-filament::button
-                            wire:click="createSamplePage"
+                            type="submit"
                             wire:loading.attr="disabled"
                             wire:target="createSamplePage"
                         >
                             {{ __('capell-admin::setup.developer_create_sample') }}
                         </x-filament::button>
                     </div>
-                </div>
+                </form>
             </div>
         @elseif ($this->presets() === [])
             <p role="note">{{ __('capell-admin::setup.no_presets') }}</p>

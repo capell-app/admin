@@ -13,9 +13,9 @@ use Throwable;
 /**
  * Whether a page someone is about to create would need review before visitors see it.
  *
- * Creating a page and publishing it in one step is a publication, so when a package can
- * stage page edits for review (see {@see PageReviewGuard}) a person who may not publish
- * the new page saves it as a draft instead. Without such a package nothing changes.
+ * Creating a page and publishing it in one step is a publication, so a person who may not
+ * publish the new page saves it as a draft instead, which they can then send for review.
+ * A package that stages page edits for review decides for its own copies (see {@see PageReviewGuard}).
  */
 final class NewPageReview
 {
@@ -25,10 +25,6 @@ final class NewPageReview
      */
     public static function required(?Authenticatable $actor, array $data = [], string $model = Page::class): bool
     {
-        if (PageReviewGuard::handler() === null) {
-            return false;
-        }
-
         try {
             $page = new $model;
             $page->forceFill([

@@ -19,6 +19,7 @@ use Capell\Admin\Filament\Widgets\MarketingStudio\MarketingStudioQuickActionsFil
 use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Tests\Feature\Filament\Settings\Schemas\Fixtures\FixtureDashboardContributor;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 
 it('round-trips widget toggles', function (): void {
     $settings = AdminSettings::instance();
@@ -68,7 +69,6 @@ it('exposes numeric tuning defaults', function (): void {
     expect($settings->my_work_queue_limit)->toBe(15);
     expect($settings->recently_published_limit)->toBe(10);
     expect($settings->cache_health_refresh_interval_seconds)->toBe(60);
-    expect($settings->{'ai_orchestrator_spend_window_days'})->toBe(30);
     expect($settings->enable_header_navigation_tree)->toBeTrue();
 });
 
@@ -78,23 +78,14 @@ it('publishes admin settings migrations', function (): void {
     expect($settings)
         ->toHaveProperties([
             'form_action_position',
-            'ai_orchestrator_spend_window_days',
             'enable_header_navigation_tree',
             'show_configurator_path_hints',
             'enabled_reports_by_role',
         ])
         ->not->toHaveProperty('widget_spans')
+        // A file that the list does not name never reaches a site.
         ->and(CapellAdmin::getSettingMigrations())
-        ->toBe([
-            '2026_05_10_190834_01_add_admin_settings',
-            '2026_05_28_000001_01_add_header_navigation_tree_admin_setting',
-            '2026_06_01_000001_01_add_configurator_path_hint_admin_setting',
-            '2026_06_05_000001_01_add_report_visibility_admin_setting',
-            '2026_08_06_000001_01_add_activity_dashboard_admin_settings',
-            '2026_11_30_000001_01_add_page_list_url_admin_setting',
-            '2026_12_08_000001_01_add_header_items_admin_setting',
-            '2026_12_10_000001_01_delete_single_value_admin_settings',
-        ]);
+        ->toBe(array_map(fn (SplFileInfo $file): string => $file->getBasename('.php'), File::files(dirname(__DIR__, 3) . '/database/settings')));
 });
 
 it('adds missing built-in dashboard Filament widget keys as enabled and package widgets as available', function (): void {

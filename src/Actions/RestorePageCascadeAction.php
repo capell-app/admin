@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Capell\Admin\Actions;
 
 use Capell\Admin\Data\PageRestoreResultData;
+use Capell\Admin\Support\Pages\DeletedPageTypes;
 use Capell\Core\Actions\CollectPageRestoreCascadeIdsAction;
+use Capell\Core\Actions\RestorePageTypesAction;
 use Capell\Core\Exceptions\PageRestoreCancelledException;
 use Capell\Core\Models\Page;
+use Capell\Core\Support\PageTree\PageTreeLock;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Illuminate\Support\Facades\Gate;
 use Lorisleiva\Actions\Concerns\AsFake;
@@ -28,13 +31,22 @@ final class RestorePageCascadeAction
     {
         // Re-read all candidates on each attempt: overlapping ancestor locks can deadlock.
         try {
-            return $page->getConnection()->transaction(function () use ($page): PageRestoreResultData {
+            return $page->getConnection()->transaction(fn (): PageRestoreResultData => PageTreeLock::run($page->getConnection(), function () use ($page): PageRestoreResultData {
                 $locked = SiteAccess::current()->query($page::class)->onlyTrashed()->whereKey($page->getKey())->lockForUpdate()->first();
                 if (! $locked instanceof Page) {
                     return new PageRestoreResultData(false);
                 }
 
                 Gate::authorize('restore', $locked);
+
+                $deletedTypes = DeletedPageTypes::of($locked, CollectPageRestoreCascadeIdsAction::run($locked, lockForUpdate: true));
+                if (! $deletedTypes->mayComeBack()) {
+                    return new PageRestoreResultData(false, refusal: $deletedTypes->refusal());
+                }
+
+                RestorePageTypesAction::run($deletedTypes->ids());
+                $locked->unsetRelation('blueprint');
+
                 if (! CanRestorePageCascadeAction::run($locked, lockForUpdate: true)) {
                     throw PageRestoreCancelledException::membersNotRestorable();
                 }
@@ -46,8 +58,8 @@ final class RestorePageCascadeAction
                     throw PageRestoreCancelledException::membersNotRestorable();
                 }
 
-                return new PageRestoreResultData(true, $notice);
-            }, attempts: 3);
+                return new PageRestoreResultData(true, implode(' ', array_filter([$notice, e($deletedTypes->cameBack())])) ?: null);
+            }), attempts: 3);
         } catch (PageRestoreCancelledException) {
             return new PageRestoreResultData(false);
         }

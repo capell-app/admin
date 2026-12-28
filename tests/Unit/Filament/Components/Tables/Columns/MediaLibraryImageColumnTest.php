@@ -3,14 +3,17 @@
 declare(strict_types=1);
 
 use Capell\Admin\Filament\Components\Tables\Columns\MediaLibraryImageColumn;
+use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\MediaLibraryImageColumnLibraryOwner;
 use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\MediaLibraryImageColumnMedia;
 use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\MediaLibraryImageColumnOriginalUrlModel;
 use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\MediaLibraryImageColumnOwner;
 use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\MediaLibraryImageColumnParent;
 use Capell\Admin\Tests\Unit\Filament\Components\Tables\Columns\Fixtures\TestableMediaLibraryImageColumn;
+use Capell\Core\Models\Page;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Collection;
 
 it('resolves media URLs from the record and nested related records', function (): void {
@@ -70,4 +73,21 @@ it('eager loads only resolvable media owner relationships', function (): void {
         ->applyEagerLoading($disabledQuery);
 
     expect($disabledQuery->getEagerLoads())->toBe([]);
+});
+
+it('shows the picture of a record that keeps it with the media library', function (): void {
+    expect(MediaLibraryImageColumn::make('image')->record(new MediaLibraryImageColumnLibraryOwner)->getState())->toBe('/pictures/kitchen.jpg');
+});
+
+it('loads the media of all rows at once', function (): void {
+    $query = Page::query();
+
+    /** @var Builder<Model> $query */
+    MediaLibraryImageColumn::make('image')->applyEagerLoading($query);
+
+    expect(array_keys($query->getEagerLoads()))->toContain('media');
+});
+
+it('never takes a record itself for a picture', function (): void {
+    expect(TestableMediaLibraryImageColumn::make('image')->exposeNormaliseState(new User))->toBeNull();
 });

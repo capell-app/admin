@@ -5,6 +5,7 @@ import {
     megabytes,
     photoProblem,
     startTextImages,
+    takeWords,
 } from '../../resources/js/components/text-images.js'
 
 const messages = {
@@ -127,6 +128,33 @@ test('a photo the server turns away is mentioned, and the letters stay', async (
     assert.ok(box.said.includes('form-processing-finished'))
 })
 
+test('a photo that the page gave up is mentioned once', async () => {
+    // Bug caught: the page said that the file was not uploaded, and the text box said it once more.
+    const givenUp = (said) =>
+        Object.assign(new Event('capell-upload-given-up'), { detail: { said } })
+    const editor = textBox('Hello')
+    const box = { ...settings(), form: new EventTarget() }
+    const sent = upload()
+    const added = addPhotos(editor, [photo(1000)], 5, box, sent.send)
+
+    box.form.dispatchEvent(givenUp(true))
+    sent.reject(new Error('stopped'))
+    await added
+
+    assert.ok(!box.said.includes('Try again.'))
+    assert.equal(box.said.at(-1), 'rich-editor-uploaded-file')
+
+    // On a screen where the page has nothing to say it with, the text box still says it.
+    const next = upload()
+    const again = addPhotos(editor, [photo(1000)], 5, box, next.send)
+
+    box.form.dispatchEvent(givenUp(false))
+    next.reject(new Error('stopped'))
+    await again
+
+    assert.equal(box.said.at(-1), 'Try again.')
+})
+
 test('a text box closed while a photo is sent lets its form go again', async () => {
     const editor = textBox('Hello')
     const box = settings()
@@ -161,4 +189,65 @@ test('text copied with a picture, and anything outside a text box, is left alone
     heard.paste(event([photo(1000)]))
     heard.paste(event([]))
     heard.drop({ ...event([photo(1000)]), type: 'drop' })
+})
+
+test('gives the text box words from a word processor tidied, and says which pictures stayed behind', (t) => {
+    const done = []
+    const editor = {
+        isEditable: true,
+        view: {
+            dom: { contains: () => true, closest: () => null },
+            pasteHTML: (html) => done.push(html),
+        },
+    }
+    const field = {
+        dataset: { richEditorKey: 'content' },
+        closest: () => ({ getAttribute: () => 'wire' }),
+    }
+    const box = {
+        dataset: {
+            textImages: JSON.stringify({ messages: { lost: 'Lost: :count.' } }),
+        },
+        querySelector: () => field,
+    }
+    const browser = {
+        window: {
+            Alpine: { $data: () => ({ getEditor: () => editor }) },
+            Livewire: { find: () => ({}) },
+            FilamentNotification: class {
+                title(words) {
+                    done.push(words)
+
+                    return this
+                }
+                danger() {
+                    return this
+                }
+                duration() {
+                    return this
+                }
+                send() {}
+            },
+        },
+    }
+    const before = Object.keys(browser).map((name) => [name, globalThis[name]])
+    Object.assign(globalThis, browser)
+    t.after(() => Object.assign(globalThis, Object.fromEntries(before)))
+
+    const event = {
+        target: {
+            closest: () => box,
+            // Firefox empties a paste event that a script makes.
+            dispatchEvent: () => done.push('an event'),
+        },
+        clipboardData: { getData: () => 'Trip' },
+        preventDefault: () => done.push('taken'),
+        stopPropagation: () => {},
+    }
+
+    takeWords(event, '<h1>Trip</h1><img src="file:///C:/a.png">')
+    assert.deepEqual(done.splice(0), ['taken', '<h2>Trip</h2>', 'Lost: 1.'])
+
+    takeWords(event, '<p>Plain words</p>')
+    assert.deepEqual(done, [])
 })

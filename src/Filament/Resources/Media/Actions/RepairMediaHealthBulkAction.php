@@ -6,6 +6,7 @@ namespace Capell\Admin\Filament\Resources\Media\Actions;
 
 use Capell\Admin\Actions\Media\RepairMediaHealthAction;
 use Capell\Admin\Enums\MediaHealthRepairEnum;
+use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
 use Capell\Core\Models\Media;
 use Filament\Actions\BulkAction;
 use Filament\Notifications\Notification;
@@ -13,6 +14,7 @@ use Filament\Support\Icons\Heroicon;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Auth\User;
 use InvalidArgumentException;
+use Livewire\Component;
 
 final class RepairMediaHealthBulkAction
 {
@@ -60,7 +62,7 @@ final class RepairMediaHealthBulkAction
             ->modalDescription(fn (Collection $records): string => $description . ' ' . __('capell-admin::bulk_actions.media_selected_count', [
                 'count' => $records->count(),
             ]))
-            ->action(function (Collection $records) use ($repair): void {
+            ->action(function (Collection $records, Component $livewire) use ($repair): void {
                 /** @var User $actor */
                 $actor = auth()->user();
 
@@ -71,13 +73,16 @@ final class RepairMediaHealthBulkAction
                 );
 
                 $notification = Notification::make()
-                    ->title(__('capell-admin::bulk_actions.media_repair_done', [
-                        'repaired' => $result->repaired,
-                        'skipped' => $result->skippedCount(),
-                    ]));
+                    ->title($repair === MediaHealthRepairEnum::DeleteUnused
+                        ? trans_choice('capell-admin::bulk_actions.media_moved_to_trash', $result->repaired)
+                        : __('capell-admin::bulk_actions.media_repair_done', [
+                            'repaired' => $result->repaired,
+                            'skipped' => $result->skippedCount(),
+                        ]));
 
                 if ($result->skipped !== []) {
-                    $notification->body(implode("\n", array_map(
+                    $unreadable = $result->unreadableTable === null ? '' : __('capell-admin::bulk_actions.media_repair_unreadable_table', ['table' => e($result->unreadableTable)]) . "\n";
+                    $notification->body($unreadable . implode("\n", array_map(
                         fn (array $row): string => sprintf(
                             '• #%d — %s',
                             $row['id'],
@@ -85,6 +90,10 @@ final class RepairMediaHealthBulkAction
                         ),
                         $result->skipped,
                     )));
+                }
+
+                if ($repair === MediaHealthRepairEnum::DeleteUnused) {
+                    DeletedRecordsMessage::afterSeveral($notification, $livewire, $records);
                 }
 
                 $result->repaired > 0 ? $notification->success() : $notification->warning();
@@ -98,6 +107,7 @@ final class RepairMediaHealthBulkAction
         return match ($reason) {
             'inaccessible' => (string) __('capell-admin::bulk_actions.media_repair_reason_inaccessible'),
             'unauthorized' => (string) __('capell-admin::bulk_actions.media_repair_reason_unauthorized'),
+            'needs_review' => (string) __('capell-admin::bulk_actions.media_repair_reason_needs_review'),
             'not_missing_alt' => (string) __('capell-admin::bulk_actions.media_repair_reason_not_missing_alt'),
             'not_an_image' => (string) __('capell-admin::bulk_actions.media_repair_reason_not_an_image'),
             'missing_language' => (string) __('capell-admin::bulk_actions.media_repair_reason_missing_language'),

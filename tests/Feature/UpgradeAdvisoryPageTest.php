@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Capell\Admin\Filament\Pages\UpgradePage;
 use Capell\Admin\Tests\Support\MarketplaceUpdateAdvisorySnapshotTable;
 use Capell\Core\Facades\CapellCore;
+use Capell\Core\Testing\Http\FakeHostAddressResolver;
 use Capell\Marketplace\Actions\CheckForUpdatesAction;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Database\Schema\Blueprint;
@@ -94,7 +95,22 @@ it('shows update and advisory notices in the upgrade center', function (): void 
         ->assertSeeText('1.5.0')
         ->assertSeeText(__('capell-admin::generic.estimated_impact'))
         ->assertSeeText(__('capell-admin::generic.release_notes'))
-        ->assertSeeText(__('capell-admin::generic.upgrade_guide'));
+        ->assertSeeText(__('capell-admin::generic.upgrade_guide'))
+        ->assertSee('href="https://docs.capell.app/core/operations/upgrading/"', false);
+});
+
+it('offers no check when the server configuration turns it off, and says so', function (): void {
+    MarketplaceUpdateAdvisorySnapshotTable::ensure();
+    ensureUpdateNoticeDismissalTable();
+    Permission::create(['name' => 'View:UpgradePage', 'guard_name' => 'web']);
+    test()->actingAsAdmin();
+    test()->authenticatedUser()->givePermissionTo('View:UpgradePage');
+    config(['capell-admin.upgrades.api_enabled' => false]);
+
+    Livewire::test(UpgradePage::class)
+        ->assertActionHidden('checkForUpdates')
+        ->assertSee(__('capell-admin::generic.update_check_off_configured'))
+        ->assertDontSee(__('capell-admin::button.check_now'));
 });
 
 it('renders no link for a stored snapshot URL that is not an absolute https URL', function (string $url): void {
@@ -191,48 +207,44 @@ it('dismisses normal update notices without hiding persistent security advisorie
         ->exists())->toBeTrue();
 });
 
-it('runs the manual update check action', function (): void {
-    MarketplaceUpdateAdvisorySnapshotTable::ensure();
+it('asks before the first look at the public package list, and looks once when the button is pressed', function (): void {
+    FakeHostAddressResolver::bind();
+    MarketplaceUpdateAdvisorySnapshotTable::ensure(truncate: true);
     Permission::create(['name' => 'View:UpgradePage', 'guard_name' => 'web']);
     test()->actingAsAdmin();
     test()->authenticatedUser()->givePermissionTo('View:UpgradePage');
-    Http::fake([
-        config('capell-admin.upgrades.api_url') => Http::response([
-            'data' => [
-                'capell_version' => '4.2.0',
-                'updates' => [],
-                'advisories' => [],
-                'response_id' => 'manual-check-response',
-            ],
-        ], 200),
-    ]);
+    Http::fake(['repo.packagist.org/*' => Http::response(['packages' => []])]);
+    $marketplaceCheck = bindFakeAction(CheckForUpdatesAction::class, false);
 
-    Livewire::test(UpgradePage::class)
-        ->callAction('checkForUpdates')
-        ->assertNotified(__('capell-admin::message.update_check_complete'));
+    $page = Livewire::test(UpgradePage::class)
+        ->assertSee(__('capell-admin::generic.update_check_off'))
+        ->mountAction('checkForUpdates')
+        ->assertActionMounted('checkForUpdates');
 
-    expect(DB::table('marketplace_update_advisory_snapshots')
-        ->where('source', 'capell-api')
-        ->exists())->toBeTrue();
+    expect($page->instance()->getMountedAction()?->getModalDescription())->toBe(__('capell-admin::generic.update_check_consent'));
+    Http::assertNothingSent();
+
+    $page->callMountedAction()->assertNotified(__('capell-admin::message.update_check_complete'));
+
+    expect(DB::table('marketplace_update_advisory_snapshots')->where('source', 'packagist')->exists())->toBeTrue()
+        ->and($marketplaceCheck->called)->toBeFalse();
 });
 
-it('does not delegate the manual update check to marketplace package code', function (): void {
-    MarketplaceUpdateAdvisorySnapshotTable::ensure();
+it('does not ask again on a site whose owner has turned the check on', function (): void {
+    FakeHostAddressResolver::bind();
+    config(['capell-admin.upgrades.api_enabled' => true]);
+    MarketplaceUpdateAdvisorySnapshotTable::ensure(truncate: true);
     Permission::create(['name' => 'View:UpgradePage', 'guard_name' => 'web']);
     test()->actingAsAdmin();
     test()->authenticatedUser()->givePermissionTo('View:UpgradePage');
-    config(['capell-admin.upgrades.api_enabled' => false]);
-
-    $spy = bindFakeAction(CheckForUpdatesAction::class, false);
+    Http::fake(['repo.packagist.org/*' => Http::response('', 503)]);
 
     Livewire::test(UpgradePage::class)
-        ->callAction('checkForUpdates')
-        ->assertNotified(__('capell-admin::message.update_check_complete'));
+        ->assertDontSee(__('capell-admin::generic.update_check_off'))
+        ->mountAction('checkForUpdates')
+        ->assertNotified(__('capell-admin::message.update_check_failed'));
 
-    expect($spy->called)->toBeFalse()
-        ->and(DB::table('marketplace_update_advisory_snapshots')
-            ->where('source', 'admin')
-            ->exists())->toBeTrue();
+    expect(DB::table('marketplace_update_advisory_snapshots')->exists())->toBeFalse();
 });
 
 it('shows the releases behind count in the upgrade navigation badge', function (): void {
@@ -352,7 +364,7 @@ it('summarises mixed upgrade notices and derives operator commands', function ()
             'capell-app/media',
         ])
         ->and($page->noticeComposerNamesLabel($packageFeatureNotice))->toBe('capell-app/blog, capell-app/media')
-        ->and($page->noticeComposerCommand($packageFeatureNotice))->toBe('composer update capell-app/blog capell-app/media')
+        ->and($page->noticeComposerCommand($packageFeatureNotice))->toBe("composer update 'capell-app/*' --with-all-dependencies")
         ->and($page->noticeVersionLine($packageFeatureNotice))->toBe(__('capell-admin::generic.current_to_target_version', [
             'current' => '1.4.0',
             'target' => '1.6.0',
@@ -506,6 +518,33 @@ it('keeps saying a Core update is available after its notice is dismissed', func
         ->assertDontSee('No newer version has been reported');
 });
 
+it('shows one command that updates Core and every extension the page lists, and none when nothing is waiting', function (): void {
+    MarketplaceUpdateAdvisorySnapshotTable::ensure();
+    ensureUpdateNoticeDismissalTable();
+    test()->actingAsAdmin();
+    test()->authenticatedUser()->givePermissionTo(Permission::findOrCreate('View:UpgradePage', 'web'));
+
+    Livewire::test(UpgradePage::class)->assertDontSeeHtml('data-update-everything');
+
+    $update = static fn (string $name): array => ['composer_name' => $name, 'title' => $name, 'installed_version' => '1.0.0', 'recommended_version' => '1.1.0'];
+    DB::table('marketplace_update_advisory_snapshots')->insert([
+        'source' => 'heartbeat',
+        'checked_at' => now(),
+        'capell_version' => '1.0.0',
+        'updates' => json_encode([$update('capell-app/core'), $update('capell-app/blog'), $update('vendor/reports')], JSON_THROW_ON_ERROR),
+        'advisories' => '[]',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    Livewire::test(UpgradePage::class)
+        ->assertSee(__('capell-admin::generic.update_everything'))
+        ->assertSee("composer update 'capell-app/*' vendor/reports --with-all-dependencies && php artisan capell:upgrade --force")
+        ->assertSee('Make a backup of the database and the files first.')
+        ->assertSee('Without one the command stops, and Core is not updated either.')
+        ->assertSee('The command can finish and still leave an old version in place, without an error.');
+});
+
 it('keeps the server commands collapsed and says the new package versions are deployed first', function (): void {
     MarketplaceUpdateAdvisorySnapshotTable::ensure();
     ensureUpdateNoticeDismissalTable();
@@ -541,3 +580,16 @@ function ensureUpdateNoticeDismissalTable(): void
 
     DB::table('users')->insertOrIgnore(['id' => auth()->id()]);
 }
+
+it('gives one command that moves Core and the packages released beside it together', function (array $names, string $command): void {
+    $notice = ['affected_packages' => array_map(static fn (string $name): array => ['composer_name' => $name], $names)];
+
+    expect((new UpgradePage)->noticeComposerCommand($notice))->toBe($command);
+})->with([
+    'Core' => [['capell-app/core'], "composer update 'capell-app/*' --with-all-dependencies"],
+    'Admin' => [['capell-app/admin'], "composer update 'capell-app/*' --with-all-dependencies"],
+    'Core and an extension of another maker' => [['capell-app/core', 'vendor/reports'], "composer update 'capell-app/*' vendor/reports --with-all-dependencies"],
+    'an extension' => [['capell-app/blog'], "composer update 'capell-app/*' --with-all-dependencies"],
+    'an extension of another maker' => [['vendor/reports'], "composer update 'capell-app/*' vendor/reports --with-all-dependencies"],
+    'a name that is no package name' => [['vendor/reports; reboot'], "composer update 'capell-app/*' --with-all-dependencies"],
+]);

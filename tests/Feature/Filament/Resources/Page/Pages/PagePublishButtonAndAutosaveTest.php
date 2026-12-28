@@ -4,27 +4,28 @@ declare(strict_types=1);
 
 use BezhanSalleh\FilamentShield\Facades\FilamentShield;
 use BezhanSalleh\FilamentShield\Support\Utils;
-use Capell\Admin\Contracts\Extenders\ResourceHeaderActionExtender;
 use Capell\Admin\Enums\CapellPermission;
 use Capell\Admin\Filament\Livewire\PageScratchDraftPanel;
 use Capell\Admin\Filament\Livewire\PublishStatusPanel;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
+use Capell\Admin\Tests\Support\KeptPageForms;
 use Capell\Core\Actions\EditorScratchDrafts\SaveEditorScratchDraftAction;
 use Capell\Core\Actions\PageSavedAction;
 use Capell\Core\Enums\ContentStructure;
 use Capell\Core\Enums\PublishVisibilityStateEnum;
+use Capell\Core\EventSourcing\Actions\RecordPageVersionAction;
+use Capell\Core\EventSourcing\Enums\PageVersionSource;
 use Capell\Core\EventSourcing\Events\PageRevisionRecorded;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\EditorScratchDraft;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageDraft;
 use Capell\Core\Models\Translation;
 use Capell\Tests\Fixtures\Models\User;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
-use Carbon\CarbonImmutable;
-use Filament\Actions\Action;
-use Illuminate\Contracts\View\View;
+use Filament\Notifications\NotificationMailbox;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
@@ -34,6 +35,16 @@ uses(CreatesAdminUser::class)->group('page');
 beforeEach(function (): void {
     test()->actingAsAdmin();
 });
+
+/** Saves as another person, as when a colleague works on the page too. */
+function publishButtonColleagueSaves(Closure $save): void
+{
+    $me = auth()->user();
+    assert($me instanceof User);
+    test()->actingAs(User::factory()->createOne());
+    $save();
+    test()->actingAs($me);
+}
 
 function publishButtonLivePage(): Page
 {
@@ -72,10 +83,18 @@ function publishButtonVersions(Page $page): int
 
 function publishButtonAutosaves(Page $page): int
 {
-    return EditorScratchDraft::query()
+    return collect([EditorScratchDraft::class, PageDraft::class])->sum(static fn (string $kept): int => $kept::query()
         ->where('record_type', $page->getMorphClass())
         ->where('record_id', $page->getKey())
-        ->count();
+        ->count());
+}
+
+/** A page made in the admin has its words in its history. One from a factory gets them there on its first save. */
+function publishButtonWithHistory(Page $page): Page
+{
+    RecordPageVersionAction::run($page->refresh(), PageVersionSource::Edit);
+
+    return $page;
 }
 
 /**
@@ -103,17 +122,12 @@ function signInPublishButtonContributor(Page $page): User
     return $editor;
 }
 
-it('offers a publisher Publish on a draft, with Schedule and Save version in its menu and no Unpublish', function (): void {
-    $page = publishButtonDraftPage();
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertActionVisible('save')
-        ->assertActionHasLabel('save', __('capell-admin::button.publish'))
-        ->assertActionVisible('schedulePublish')
-        ->assertActionVisible('saveDraft')
-        ->assertActionHasLabel('saveDraft', __('capell-admin::button.save_version'))
-        ->assertActionHidden('unpublishPage')
-        ->assertSee(__('capell-admin::button.publish_options'));
+it('offers a publisher Publish on a page that is not live, with Save draft and Schedule in its menu and no Unpublish', function (): void {
+    Livewire::test(EditPage::class, ['record' => publishButtonDraftPage()->getRouteKey()])
+        ->assertActionVisible('save')->assertActionHasLabel('save', 'Publish')
+        ->assertActionVisible('schedulePage')
+        ->assertActionVisible('saveDraft')->assertActionHasLabel('saveDraft', 'Save draft')
+        ->assertActionHidden('unpublishPage');
 });
 
 it('asks before a draft goes live, saying visitors can see it at once, and publishes only on confirmation', function (): void {
@@ -140,16 +154,31 @@ it('does not ask again when Publish saves a page that is already live', function
         ->assertActionNotMounted();
 });
 
-it('offers Publish on a live page, with Unpublish in its menu and no Schedule or Save version', function (): void {
-    $page = publishButtonLivePage();
+it('answers each publish with a message of its own, so a closed one never hides the next', function (Closure $page, string $method): void {
+    $editor = Livewire::test(EditPage::class, ['record' => $page()->getRouteKey()]);
+    $messages = [];
 
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertActionVisible('save')
-        ->assertActionHasLabel('save', __('capell-admin::button.publish'))
-        ->assertActionVisible('unpublishPage')
-        ->assertActionVisible('scheduleUnpublish')
-        ->assertActionHidden('schedulePublish')
-        ->assertActionHidden('saveDraft');
+    foreach (['Typed once', 'Typed again'] as $name) {
+        $editor->fillForm(['name' => $name])->call($method)->assertHasNoFormErrors();
+
+        resolve(NotificationMailbox::class)->flush();
+        $sent = resolve(NotificationMailbox::class)->pull();
+        expect($sent)->toHaveCount(1);
+        $editor->assertSet('publishedMessageId', $sent[0]['id']);
+        $messages[] = $sent[0]['id'];
+    }
+
+    expect($messages[1])->not->toBe($messages[0]);
+})->with([
+    'saving a live page' => [publishButtonLivePage(...), 'save'],
+    'publishing a draft' => [fn (): Page => Page::factory()->pending()->withTranslations()->createOne(), 'saveAndPublish'],
+]);
+
+it('offers Save on a live page, with Save as draft, Schedule and Unpublish in its menu', function (): void {
+    Livewire::test(EditPage::class, ['record' => publishButtonLivePage()->getRouteKey()])
+        ->assertActionVisible('save')->assertActionHasLabel('save', 'Save')
+        ->assertActionVisible('saveDraft')->assertActionHasLabel('saveDraft', 'Save as draft')
+        ->assertActionVisible('schedulePage')->assertActionVisible('unpublishPage');
 });
 
 it('shows someone who cannot publish no Publish and no Schedule on a draft', function (): void {
@@ -158,7 +187,7 @@ it('shows someone who cannot publish no Publish and no Schedule on a draft', fun
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->assertActionHidden('save')
-        ->assertActionHidden('schedulePublish');
+        ->assertActionHidden('schedulePage');
 });
 
 it('unpublishes a live page from the Publish menu', function (): void {
@@ -171,26 +200,14 @@ it('unpublishes a live page from the Publish menu', function (): void {
     expect($page->refresh()->isExpired() || $page->isPending())->toBeTrue();
 });
 
-it('publishes an unpublished page again from the same editor, after the same confirmation as a draft', function (): void {
+it('publishes an unpublished page again from the same editor', function (): void {
     $page = publishButtonLivePage();
 
-    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->callAction('unpublishPage')
-        ->assertHasNoActionErrors();
-
-    expect($page->refresh()->publishVisibilityState())->toBe(PublishVisibilityStateEnum::expired);
+    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])->callAction('unpublishPage')->assertHasNoActionErrors();
+    expect($page->refresh()->publishVisibilityState())->toBe(PublishVisibilityStateEnum::draft);
     $versions = publishButtonVersions($page);
 
-    $editor->mountAction('save')
-        ->assertMountedActionModalSee(__('capell-admin::impact.publish_heading'))
-        ->assertMountedActionModalSee(__('capell-admin::impact.publish_description'));
-
-    expect($page->refresh()->publishVisibilityState())->toBe(PublishVisibilityStateEnum::expired);
-
-    $editor->callMountedAction()
-        ->assertHasNoActionErrors()
-        ->assertNotified(__('capell-admin::message.published_notification'))
-        ->assertActionVisible('unpublishPage');
+    $editor->callAction('save')->assertHasNoActionErrors()->assertActionVisible('unpublishPage');
 
     expect($page->refresh()->publishVisibilityState())->toBe(PublishVisibilityStateEnum::published)
         ->and($page->visible_until)->toBeNull()
@@ -211,12 +228,29 @@ it('saves a version of an unpublished page without putting it back on the site',
         ->and($page->visible_until?->toDateTimeString())->toBe($visibleUntil);
 });
 
+it('schedules an unpublished page with the words in the form, and keeps it off the site until then', function (): void {
+    $page = publishButtonOffSitePage();
+    $when = now()->addDays(2)->startOfMinute();
+
+    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
+        ->set('data.name', 'Back in spring')
+        ->callAction('schedulePage', ['goes_live' => $when->toDateTimeString()])
+        ->assertHasNoActionErrors();
+
+    expect($page->refresh()->name)->toBe('Back in spring')
+        ->and($page->publishVisibilityState())->toBe(PublishVisibilityStateEnum::scheduled)
+        ->and($page->visible_from?->toDateTimeString())->toBe($when->toDateTimeString())
+        ->and($page->visible_until)->toBeNull()
+        ->and(Page::query()->publishedDate()->whereKey($page->getKey())->exists())->toBeFalse();
+});
+
 it('refuses to put an unpublished page back for someone who cannot publish, who can still save it', function (): void {
     $page = publishButtonOffSitePage();
     signInPublishButtonContributor($page);
 
     $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->assertActionHidden('save')
+        ->assertActionHidden('schedulePage')
         ->assertActionVisible('saveDraft')
         ->set('data.name', 'Not allowed')
         ->call('saveAndPublish')
@@ -255,45 +289,26 @@ it('leaves the publish actions out of a page publish panel, which the Publish me
         ->assertDontSee(__('capell-admin::publish_panel.publishing_actions'));
 });
 
-it('autosaves into one draft per person, overwritten each time, without saving the page or recording a version', function (): void {
+it('keeps typing for the person who typed it, overwritten each time, without saving the page or recording a version', function (): void {
     $page = publishButtonLivePage();
     $versions = publishButtonVersions($page);
-
     $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()]);
 
     foreach (['First', 'Second', 'Third'] as $name) {
         $editor->set('data.name', $name)->call('autosave');
     }
 
-    $autosave = EditorScratchDraft::query()->where('record_id', $page->getKey())->sole();
-
     expect(publishButtonAutosaves($page))->toBe(1)
-        ->and($autosave->payload['name'] ?? null)->toBe('Third')
-        ->and($autosave->user_id)->toBe(auth()->id())
+        ->and(KeptPageForms::sole()['name'])->toBe('Third')
+        ->and(EditorScratchDraft::query()->sole()->user_id)->toEqual(auth()->id())
+        ->and(PageDraft::of($page))->toBeNull()
         ->and($page->refresh()->name)->toBe('Live name')
         ->and(publishButtonVersions($page))->toBe($versions)
         ->and($editor->get('autosavedAt'))->not->toBeNull();
 });
 
-it('reopens the editor on the autosaved draft and lists it in History', function (): void {
-    $page = publishButtonLivePage();
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->set('data.name', 'Kept through a reload')
-        ->call('autosave');
-
-    $reopened = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Kept through a reload');
-
-    $history = $reopened->instance()->getAction(EditPage::VERSION_HISTORY_ACTION)?->getModalContent();
-
-    expect($history)->toBeInstanceOf(View::class)
-        ->and($history->getData()['autosavedAt'] ?? null)->toBeInstanceOf(CarbonImmutable::class)
-        ->and($page->refresh()->name)->toBe('Live name');
-});
-
 it('clears the autosave and records one version when Publish puts the changes live', function (): void {
-    $page = publishButtonLivePage();
+    $page = publishButtonWithHistory(publishButtonLivePage());
     $versions = publishButtonVersions($page);
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
@@ -308,7 +323,7 @@ it('clears the autosave and records one version when Publish puts the changes li
 });
 
 it('records one version when Publish saves and publishes a draft', function (): void {
-    $page = publishButtonDraftPage();
+    $page = publishButtonWithHistory(publishButtonDraftPage());
     $versions = publishButtonVersions($page);
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
@@ -320,34 +335,22 @@ it('records one version when Publish saves and publishes a draft', function (): 
         ->and(publishButtonVersions($page))->toBe($versions + 1);
 });
 
-it('tells an editor that someone else has unsaved changes to the page', function (): void {
+it('says nothing about what a colleague typed and did not save', function (): void {
     $page = publishButtonLivePage();
-    $colleague = test()->createUser(['name' => 'Ada Colleague']);
 
     SaveEditorScratchDraftAction::run(
         record: $page,
-        user: $colleague,
+        user: test()->createUser(['name' => 'Ada Colleague']),
         locale: app()->getLocale(),
         context: 'page-editor',
         payload: ['name' => 'Ada was here'],
     );
 
     Livewire::test(PageScratchDraftPanel::class, ['pageId' => $page->getKey(), 'currentContext' => 'page-editor'])
-        ->assertSee('Ada Colleague has unsaved changes from');
-
+        ->assertDontSee('unsaved changes');
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Live name');
-});
-
-it('says nothing about other people when only you have an autosave', function (): void {
-    $page = publishButtonLivePage();
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->set('data.name', 'Mine')
-        ->call('autosave');
-
-    Livewire::test(PageScratchDraftPanel::class, ['pageId' => $page->getKey(), 'currentContext' => 'page-editor'])
-        ->assertDontSee('has unsaved changes from');
+        ->assertSet('data.name', 'Live name')
+        ->assertDontSee('Ada');
 });
 
 it('warns about images without alt text in the publish panel and still publishes the page', function (): void {
@@ -386,79 +389,12 @@ it('gives no alt text warning for an image with alt text or one marked decorativ
     'decorative' => [['decorative' => true]],
 ]);
 
-it('makes Save version the primary button for someone who cannot publish when nothing offers review, saving one version without publishing', function (): void {
-    $page = publishButtonDraftPage();
-    signInPublishButtonContributor($page);
-    $versions = publishButtonVersions($page);
-
-    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertActionHidden('save')
-        ->assertActionVisible('saveDraft');
-
-    expect($editor->instance()->getAction('saveDraft')?->getColor())->toBe('primary');
-
-    $editor->set('data.name', 'Author version')
-        ->callAction('saveDraft')
-        ->assertHasNoActionErrors();
-
-    expect($page->refresh()->name)->toBe('Author version')
-        ->and($page->isPending())->toBeTrue()
-        ->and(publishButtonVersions($page))->toBe($versions + 1);
-});
-
 function publishButtonTitlePath(Page $page): string
 {
     return sprintf('data.translations.record-%d.title', $page->translations()->firstOrFail()->getKey());
 }
 
-it('asks before reopening on an autosave older than the page, and keeps both changed fields until the editor chooses', function (): void {
-    $page = publishButtonLivePage();
-    $title = publishButtonTitlePath($page);
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->set('data.name', 'My older name')
-        ->set($title, 'My older title')
-        ->call('autosave');
-
-    $this->travel(5)->minutes();
-    $page->update(['name' => 'Published since']);
-
-    $reopened = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Published since')
-        ->assertSet('defaultAction', 'resolveStaleAutosave')
-        ->assertActionDisabled('save')
-        ->assertActionDisabled('saveDraft')
-        ->call('mountDefaultActions');
-
-    // The question opens itself on load, as the page's default action.
-    expect(array_column($reopened->instance()->mountedActions, 'name'))->toBe(['resolveStaleAutosave']);
-
-    // Nothing autosaves or saves while the question is open, whatever reaches the server.
-    $reopened->set('data.name', 'Typed while asked')
-        ->call('autosave')
-        ->call('save')
-        ->assertNotified(__('capell-admin::scratch_drafts.stale_unanswered'));
-
-    $payload = EditorScratchDraft::query()->where('record_id', $page->getKey())->sole()->payload;
-
-    expect($payload['name'])->toBe('My older name')
-        ->and(data_get(['data' => $payload], $title))->toBe('My older title')
-        ->and($page->refresh()->name)->toBe('Published since');
-
-    $reopened->call('callMountedAction')
-        ->assertSet('data.name', 'My older name')
-        ->assertSet($title, 'My older title')
-        ->assertSet('autosaveIsStale', false);
-
-    expect($page->refresh()->name)->toBe('Published since');
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'My older name')
-        ->assertSet($title, 'My older title')
-        ->assertSet('defaultAction', null);
-});
-
-it('asks before reopening on an autosave when a colleague changed only the page content since', function (): void {
+it('warns whoever restores older words when a colleague changed only the page content since', function (): void {
     $page = publishButtonLivePage();
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
@@ -468,35 +404,19 @@ it('asks before reopening on an autosave when a colleague changed only the page 
     $this->travel(5)->minutes();
     $updatedAt = $page->refresh()->updated_at;
     // A content-only save changes the translation, not the page row, and records a version.
-    $page->translations()->firstOrFail()->update(['title' => 'Colleague title']);
-    PageSavedAction::run($page->refresh());
+    publishButtonColleagueSaves(function () use ($page): void {
+        $page->translations()->firstOrFail()->update(['title' => 'Colleague title']);
+        PageSavedAction::run($page->refresh());
+    });
 
     expect($page->refresh()->updated_at?->toIso8601String())->toBe($updatedAt?->toIso8601String());
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Live name')
-        ->assertSet('defaultAction', 'resolveStaleAutosave');
+        ->assertSet('data.name', 'Live name');
+    KeptPageForms::reopen(EditPage::class, $page)->assertNotified(__('capell-admin::scratch_drafts.restored_older'));
 });
 
-it('drops an older autosave when the editor uses the published version', function (): void {
-    $page = publishButtonLivePage();
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->set('data.name', 'My older autosave')
-        ->call('autosave');
-
-    $this->travel(5)->minutes();
-    $page->update(['name' => 'Published since']);
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->callAction(['resolveStaleAutosave', 'useSavedPage'])
-        ->assertSet('data.name', 'Published since')
-        ->assertSet('autosaveIsStale', false);
-
-    expect(publishButtonAutosaves($page))->toBe(0);
-});
-
-it('keeps the older autosave untouched and the question open when Keep mine cannot restore it', function (): void {
+it('keeps older words untouched when the form cannot take them back', function (): void {
     $language = Language::factory()->createOne();
     $type = Blueprint::factory()->page()->contentStructure(ContentStructure::Html)->create();
     $page = Page::factory()->recycle($language)->type($type)->create(['name' => 'Saved name', 'visible_from' => now()->subDay()]);
@@ -517,110 +437,33 @@ it('keeps the older autosave untouched and the question open when Keep mine cann
     $stored = EditorScratchDraft::query()->where('record_id', $page->getKey())->sole()->payload;
 
     $this->travel(5)->minutes();
-    $page->update(['name' => 'Published since']);
+    publishButtonColleagueSaves(fn (): bool => $page->update(['name' => 'Published since']));
 
-    $reopened = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->callAction('resolveStaleAutosave')
+    KeptPageForms::reopen(EditPage::class, $page)
         ->assertNotified(__('capell-admin::scratch_drafts.restore_incompatible'))
-        ->assertActionMounted('resolveStaleAutosave')
-        ->assertSet('autosaveIsStale', true)
         ->assertSet('data.name', 'Published since');
 
-    expect(EditorScratchDraft::query()->where('record_id', $page->getKey())->sole()->payload)->toBe($stored);
-
-    // The question is still open, so Use the published version still answers it.
-    $reopened->callAction('useSavedPage')
-        ->assertSet('autosaveIsStale', false);
-
-    expect(publishButtonAutosaves($page))->toBe(0);
+    expect(EditorScratchDraft::query()->sole()->payload)->toBe($stored);
 });
 
-it('leaves the older autosave untouched when any other save path runs while the question is open', function (): void {
-    $page = publishButtonLivePage();
-
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->set('data.name', 'My older name')
-        ->call('autosave');
-
-    $this->travel(5)->minutes();
-    $page->update(['name' => 'Published since']);
-
-    // A package's draft handler and header button, as Publishing Studio adds them.
-    $handler = new class
-    {
-        /** @var list<string> */
-        public array $calls = [];
-
-        public function saveAsDraft(mixed $editor): void
-        {
-            $this->calls[] = 'saveAsDraft';
-        }
-
-        /** @param array<string, mixed> $data */
-        public function saveAsDraftWithLocation(mixed $editor, array $data): void
-        {
-            $this->calls[] = 'saveAsDraftWithLocation';
-        }
-    };
-    app()->instance('capell.workspace.page-draft-handler', $handler);
-    app()->instance('tests.autosave-question-extender', new readonly class implements ResourceHeaderActionExtender
-    {
-        public function supports(string $pageClass): bool
-        {
-            return is_a($pageClass, EditPage::class, true);
-        }
-
-        /** @return list<Action> */
-        public function actions(): array
-        {
-            return [Action::make('saveAsDraftAndPublish')->label('Save as draft and publish')->action(fn (): null => null)];
-        }
-    });
-    app()->tag(['tests.autosave-question-extender'], ResourceHeaderActionExtender::TAG);
-
-    $autosave = fn (): array => EditorScratchDraft::query()->where('record_id', $page->getKey())->sole()->only(['payload', 'revision', 'saved_at']);
-    $before = $autosave();
-    $structure = $page->refresh()->getAttribute('content_structure_override');
-
-    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('autosaveIsStale', true)
-        ->assertActionDisabled('saveAsDraftAndPublish');
-
-    $editor->call('saveAsDraft');
-
-    expect($autosave())->toEqual($before);
-
-    $editor->call('saveAsDraftWithLocation', ['parent_id' => null]);
-    expect($autosave())->toEqual($before);
-
-    $editor->instance()->pageTypeContentStructureUpdated(ContentStructure::Blocks);
-    expect($autosave())->toEqual($before)
-        ->and($page->refresh()->getAttribute('content_structure_override'))->toBe($structure);
-
-    $editor->call('reloadAfterVersionRestore', $page->getKey());
-    expect($autosave())->toEqual($before)
-        ->and($handler->calls)->toBe([])
-        ->and($page->refresh()->name)->toBe('Published since');
-});
-
-it('asks before restoring an autosave made against an older copy of the page, even when written after the page changed', function (): void {
+it('warns whoever restores words typed on an older copy of the page, even when written after the page changed', function (): void {
     $page = publishButtonLivePage();
     $mine = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()]);
 
     $this->travel(1)->minutes();
-    $page->update(['name' => 'Published by a colleague']);
+    publishButtonColleagueSaves(fn (): bool => $page->update(['name' => 'Published by a colleague']));
     $this->travel(1)->minutes();
 
     $mine->set('data.name', 'Typed on the older copy')->call('autosave');
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Published by a colleague')
-        ->assertSet('defaultAction', 'resolveStaleAutosave');
+        ->assertSet('data.name', 'Published by a colleague');
+    KeptPageForms::reopen(EditPage::class, $page)->assertNotified(__('capell-admin::scratch_drafts.restored_older'))->assertSet('data.name', 'Typed on the older copy');
 });
 
-it('reopens on the autosave without asking after its own author unpublishes or sets an unpublish date', function (string $action): void {
+it('restores words without a warning after their own author unpublished or set an end date', function (string $action): void {
     $page = publishButtonLivePage();
-    $data = $action === 'scheduleUnpublish' ? ['unpublish_at' => now()->addDays(3)->startOfMinute()->toDateTimeString()] : [];
+    $data = $action === 'schedulePage' ? ['comes_down' => now()->addDays(3)->startOfMinute()->toDateTimeString()] : [];
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->set('data.name', 'Unsaved before the change')
@@ -628,10 +471,8 @@ it('reopens on the autosave without asking after its own author unpublishes or s
         ->callAction($action, $data)
         ->assertHasNoActionErrors();
 
-    Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertSet('data.name', 'Unsaved before the change')
-        ->assertSet('defaultAction', null);
-})->with(['unpublishPage', 'scheduleUnpublish']);
+    KeptPageForms::reopen(EditPage::class, $page)->assertSet('data.name', 'Unsaved before the change')->assertNotNotified(__('capell-admin::scratch_drafts.restored_older'));
+})->with(['unpublishPage', 'schedulePage']);
 
 it('keeps the autosave when the page is unpublished from the Publish menu', function (): void {
     $page = publishButtonLivePage();
@@ -642,16 +483,16 @@ it('keeps the autosave when the page is unpublished from the Publish menu', func
         ->callAction('unpublishPage')
         ->assertHasNoActionErrors();
 
-    expect(EditorScratchDraft::query()->where('record_id', $page->getKey())->sole()->payload['name'])->toBe('Unsaved before unpublishing');
+    expect(KeptPageForms::sole()['name'])->toBe('Unsaved before unpublishing');
 });
 
 it('records one version when Schedule saves a draft and sets its date', function (): void {
-    $page = publishButtonDraftPage();
+    $page = publishButtonWithHistory(publishButtonDraftPage());
     $versions = publishButtonVersions($page);
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->set('data.name', 'Scheduled name')
-        ->callAction('schedulePublish', ['publish_at' => now()->addDays(2)->startOfMinute()->toDateTimeString()])
+        ->callAction('schedulePage', ['goes_live' => now()->addDays(2)->startOfMinute()->toDateTimeString()])
         ->assertHasNoActionErrors();
 
     expect($page->refresh()->name)->toBe('Scheduled name')
@@ -664,5 +505,5 @@ it('hides Unpublish and the unpublish date from someone who cannot publish a liv
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
         ->assertActionHidden('unpublishPage')
-        ->assertActionHidden('scheduleUnpublish');
+        ->assertActionHidden('schedulePage');
 });

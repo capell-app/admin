@@ -27,6 +27,8 @@ use Capell\Admin\Filament\Resources\Sites\Actions\ExportSitesBulkAction;
 use Capell\Admin\Filament\Resources\Sites\Pages\ListSites;
 use Capell\Admin\Filament\Resources\Themes\Tables\ThemesTable;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
+use Capell\Admin\Support\Media\RestoredPhotosMessage;
+use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Core\Actions\DeleteSiteAction;
 use Capell\Core\Actions\PreviewSiteDeletionImpactAction;
@@ -93,24 +95,27 @@ class SitesTable implements TableConfigurator
                 default => null,
             })
             ->recordActions([
+                RestoreAction::make()
+                    ->successNotification(RestoredPhotosMessage::addTo(...))
+                    ->failureNotificationTitle(__('capell-admin::message.restore_cascade_denied'))
+                    ->using(fn (Site $record): bool => RestoreSiteAction::run($record)),
                 EditAction::make(),
                 ActionGroup::make([
                     Action::make('edit-theme')
                         ->label(__('capell-admin::button.edit_theme'))
                         ->icon('heroicon-o-swatch')
                         ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Theme->permission('update')))
-                        ->schema(fn (Schema $schema): Schema => ThemeResource::form($schema))
-                        ->fillForm(fn (Site $record): array => $record->theme->attributesToArray())
+                        ->schema(fn (Schema $schema, Site $record): Schema => ThemeResource::form($schema->record($record->theme)))
+                        ->fillForm(fn (Site $record): array => ThemesTable::editorRecordData($record->theme, $record->theme->attributesToArray()))
                         ->slideOver()
                         ->modalWidth(Width::ScreenLarge)
-                        ->mutateDataUsing(fn (array $data, Site $record): array => ThemesTable::editorRecordData($record->theme, $data))
                         ->action(fn (Site $record, array $data): mixed => $record->theme->update($data))
                         ->hidden(fn (Site $record): bool => ! $record->theme instanceof Theme || $record->theme->trashed()),
                     Action::make('edit-blueprint')
                         ->label(__('capell-admin::button.edit_blueprint'))
                         ->icon('heroicon-o-document-duplicate')
                         ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Blueprint->permission('update')))
-                        ->schema(fn (Schema $schema): Schema => BlueprintResource::form($schema))
+                        ->schema(fn (Schema $schema, Site $record): Schema => BlueprintResource::form($schema->record($record->blueprint)))
                         ->fillForm(function (Site $record): array {
                             $blueprint = $record->blueprint;
 
@@ -135,10 +140,8 @@ class SitesTable implements TableConfigurator
                     ReplicateSiteAction::make(),
                     DeleteAction::make()
                         ->modalDescription(fn (Site $record): string => static::deletionImpactDescription($record))
-                        ->using(fn (Site $record): bool => DeleteSiteAction::run($record)),
-                    RestoreAction::make()
-                        ->failureNotificationTitle(__('capell-admin::message.recently_deleted_restore_cascade_denied'))
-                        ->using(fn (Site $record): bool => RestoreSiteAction::run($record)),
+                        ->using(fn (Site $record): bool => DeleteSiteAction::run($record))
+                        ->successNotification(DeletedRecordsMessage::afterOne(...)),
                     ...collect(app()->tagged(SiteRecordActionExtender::TAG))
                         ->flatMap(fn (SiteRecordActionExtender $extender): array => $extender->actions())
                         ->all(),
@@ -150,8 +153,12 @@ class SitesTable implements TableConfigurator
                 DeleteBulkAction::make()
                     ->authorizeIndividualRecords('delete')
                     ->modalDescription(fn (EloquentCollection|Collection|LazyCollection $records): string => static::bulkDeletionImpactDescription($records))
-                    ->using(static::deleteBulk(...)),
+                    ->using(static::deleteBulk(...))
+                    ->successNotification(DeletedRecordsMessage::afterSeveral(...))
+                    ->failureNotification(DeletedRecordsMessage::afterSeveral(...)),
                 RestoreBulkAction::make()
+                    ->successNotification(RestoredPhotosMessage::addTo(...))
+                    ->failureNotification(RestoredPhotosMessage::addTo(...))
                     ->authorizeIndividualRecords('restore')
                     ->missingBulkProcessingFailureNotificationMessage(__('capell-admin::message.restore_cascade_failed_selection'))
                     ->using(static::restoreBulk(...)),
@@ -242,13 +249,11 @@ class SitesTable implements TableConfigurator
                 ->label(__('capell-admin::table.domains'))
                 ->getStateUsing(fn (Site $record): ?string => $record->siteDomains->sortByDesc('default')->first()?->full_url)
                 ->url(fn (?string $state): ?string => $state, shouldOpenInNewTab: true)
-                ->sortable()
                 ->toggleable(isToggledHiddenByDefault: true),
             LanguageColumn::make('language')
                 ->toggleable(),
             TextColumn::make('translation.contents')
                 ->label(__('capell-admin::table.content'))
-                ->sortable()
                 ->limit(200)
                 ->wrap()
                 ->color(FilamentColorEnum::LightGray->value)

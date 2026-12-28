@@ -15,12 +15,12 @@ use Capell\Admin\Filament\ListKit\ListKit;
 use Capell\Admin\Filament\Resources\Users\Actions\UserAccountActions;
 use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Support\Bridges\UserResourceBridgeResolver;
-use Capell\Admin\Support\Users\HiddenRoles;
+use Capell\Admin\Support\Users\ListedRoles;
 use Capell\Admin\Support\Users\OutrankingRoles;
 use Capell\Admin\Support\Users\RoleLabel;
 use Capell\Admin\Support\Users\SuperAdminProtection;
 use Capell\Admin\Support\Users\UserListState;
-use Capell\Core\Contracts\Permissions\UserAccess;
+use Capell\Core\Enums\Install\InstallMode;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\DeleteBulkAction;
@@ -31,21 +31,28 @@ use Filament\Tables\Columns\Column;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\ImageColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Filters\BaseFilter;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Support\Facades\Schema;
 use Override;
-use Spatie\Permission\Models\Role;
+use RuntimeException;
+use Throwable;
 
 class UsersTable implements TableConfigurator
 {
+    /** People with a role who have no site or cannot sign in. */
+    public const string CANNOT_WORK_FILTER = 'cannot_work';
+
     #[Override]
     public static function configure(Table $table): Table
     {
@@ -56,10 +63,11 @@ class UsersTable implements TableConfigurator
         $userModel = self::userModel($table);
         $tracksTwoFactor = $userModel instanceof Model && UserListState::tracksTwoFactor($userModel);
         $tracksLastSignIn = $userModel instanceof Model && UserListState::tracksLastSignIn($userModel);
-        // Read once per render so the status column costs three queries, not three per row.
+        // Read once per render so the status column costs three queries, not three per row, and the role column one.
         $pendingEmails = null;
         $adminAccessIds = false;
         $noSiteIds = null;
+        $roleNames = [];
 
         return ListKit::collapsibleFilters($table)
             ->columns([
@@ -72,16 +80,17 @@ class UsersTable implements TableConfigurator
                 NameColumn::make('name'),
                 TextColumn::make('roles.name')
                     ->label(__('capell-admin::table.role'))
-                    ->state(fn (Model $record): array => $record instanceof Authenticatable
-                        // Someone holding a role on several sites has it once per site; name it once.
-                        ? array_values(array_unique(array_filter(
-                            resolve(UserAccess::class)->roleNames($record),
-                            static fn (string $name): bool => ! HiddenRoles::isHidden($name),
-                        )))
-                        : [])
+                    ->state(function (Model $record, HasTable $livewire) use (&$roleNames): array {
+                        $key = (string) $record->getKey();
+
+                        if (! isset($roleNames[$key])) {
+                            $roleNames = ListedRoles::namesFor([$record, ...self::listedPeople($livewire)], auth()->user());
+                        }
+
+                        return $roleNames[$key];
+                    })
                     ->formatStateUsing(fn (string $state): string => RoleLabel::label($state))
                     ->badge()
-                    ->sortable()
                     ->toggleable(),
                 TextColumn::make('email')
                     ->label(__('capell-admin::table.email'))
@@ -155,15 +164,23 @@ class UsersTable implements TableConfigurator
             ])
             ->filters([
                 SelectFilter::make('roles')
-                    ->relationship('roles', 'name', modifyQueryUsing: fn (Builder $query): Builder => HiddenRoles::exclude($query)->orderBy('name'))
-                    ->getOptionLabelFromRecordUsing(fn (Role $record): string => RoleLabel::label($record->name))
-                    ->label(__('capell-admin::table.role')),
+                    ->label(__('capell-admin::table.role'))
+                    ->options(fn (): array => ListedRoles::options(auth()->user()))
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? ListedRoles::whereHolds($query, (string) $data['value'], auth()->user())
+                        : $query),
                 SelectFilter::make('status')
                     ->label(__('capell-admin::users_list.columns.status'))
                     ->options(UserAccountStatus::options())
                     ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
                         ? UserListState::whereStatus($query, UserAccountStatus::from((string) $data['value']))
                         : $query),
+                // Site Health links here with the same people it counted.
+                Filter::make(self::CANNOT_WORK_FILTER)
+                    ->label(__('capell-admin::users_list.cannot_work_filter'))
+                    ->toggle()
+                    ->visible(! InstallMode::isEmbedded())
+                    ->query(fn (Builder $query): Builder => UserListState::whereCannotWork($query)),
                 ...($tracksTwoFactor ? [
                     TernaryFilter::make('two_factor')
                         ->label(__('capell-admin::users_list.columns.two_factor'))
@@ -211,10 +228,55 @@ class UsersTable implements TableConfigurator
 
                             $action->cancel();
                         }
-                    }),
+                    })
+                    ->using(self::deletePeople(...)),
             ])
             ->emptyStateHeading(__('capell-admin::generic.no_users'))
             ->emptyStateIcon('heroicon-o-users');
+    }
+
+    /**
+     * Deletes each person together with what follows from it. When a listener fails or refuses, that person stays as
+     * they were and the message after the action counts them as not deleted; the others are still deleted.
+     *
+     * @param  Collection<int, Model>  $records
+     */
+    private static function deletePeople(DeleteBulkAction $action, Collection $records): void
+    {
+        foreach ($records as $record) {
+            try {
+                $record->getConnection()->transaction(static function () use ($record): void {
+                    // A refusal without an error is undone too: the person's roles may be gone by then.
+                    throw_unless($record->delete(), RuntimeException::class, 'Something refused the deletion of a user.');
+                });
+            } catch (Throwable $exception) {
+                report($exception);
+
+                // Work that waits for the commit, such as a queued job, can fail when the person is already gone.
+                if (self::isStillThere($record)) {
+                    $action->reportBulkProcessingFailure(
+                        'deletion-undone',
+                        static fn (int $count): string => trans_choice('capell-admin::users_list.deletion_undone', $count, ['count' => $count]),
+                    );
+                }
+            }
+        }
+    }
+
+    private static function isStillThere(Model $record): bool
+    {
+        return $record->newQuery()->whereKey($record->getKey())->exists();
+    }
+
+    /** @return list<Model> the people on the page being shown */
+    private static function listedPeople(HasTable $livewire): array
+    {
+        $records = $livewire->getTableRecords();
+
+        return array_values(array_filter(
+            $records instanceof Paginator || $records instanceof CursorPaginator ? $records->items() : $records->all(),
+            static fn (mixed $record): bool => $record instanceof Model,
+        ));
     }
 
     private static function twoFactorReminderBulkAction(): BulkAction

@@ -25,6 +25,7 @@ use Capell\Admin\Support\AdminZoneRegistry;
 use Capell\Admin\Support\Filament\FilamentPanels;
 use Capell\Admin\Support\PageUrlPresenter;
 use Capell\Admin\Support\Widgets\WidgetDiscovery;
+use Capell\Admin\Tests\Fixtures\Models\FlatPage;
 use Capell\Admin\Tests\Fixtures\Widgets\FormattedFieldFilamentWidget;
 use Capell\Core\Actions\Redirects\CreateAutomaticRedirectAction;
 use Capell\Core\Contracts\Pageable;
@@ -285,7 +286,7 @@ it('edit page hides authoring surface markup', function (string $editingMode): v
     'title and layout' => ['layout_first'],
 ]);
 
-it('shows page state and the page url as a link in the edit page subheading', function (): void {
+it('shows page state and a switched-off page url as plain text in the edit page subheading', function (): void {
     $site = Site::factory()
         ->withTranslations(siteDomainData: [
             'scheme' => 'https',
@@ -316,13 +317,10 @@ it('shows page state and the page url as a link in the edit page subheading', fu
     expect($subheading)->toBeInstanceOf(Htmlable::class);
     assert($subheading instanceof Htmlable);
 
-    // Site, Page type, and Layout remain in the form; the header surfaces state
-    // and the URL — rendered as a clickable link when one is resolvable.
+    // Site, Page type, Layout and the address remain in the form; the header says only what is wrong.
     expect($subheading->toHtml())
         ->toContain(__('capell-admin::table.page_availability_no_active_url'))
-        ->toContain(__('capell-admin::table.url'))
-        ->toContain('https://example.test/context-page')
-        ->toContain('<a href="https://example.test/context-page"')
+        ->not->toContain('https://example.test/context-page')
         ->not->toContain(__('capell-admin::table.site'))
         ->not->toContain(__('capell-admin::generic.page_type'))
         ->not->toContain(__('capell-admin::table.layout'))
@@ -330,7 +328,7 @@ it('shows page state and the page url as a link in the edit page subheading', fu
         ->not->toContain('/layouts/' . $layout->getKey());
 });
 
-it('uses the canonical page url in the edit page subheading when redirects exist', function (): void {
+it('links the canonical address under the title when redirects exist', function (): void {
     $site = Site::factory()
         ->withTranslations(siteDomainData: [
             'scheme' => 'https',
@@ -342,27 +340,13 @@ it('uses the canonical page url in the edit page subheading when redirects exist
         ->site($site)
         ->withTranslations()
         ->createOne();
-    $urls = createPageUrlHistory($page);
+    createPageUrlHistory($page);
+    $page->update(['visible_from' => now()->subDay(), 'visible_until' => null]);
 
-    $component = Livewire::test(EditPage::class, [
-        'record' => $page->getRouteKey(),
-    ])
-        ->assertSuccessful()
-        ->instance();
+    $component = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])->assertSuccessful();
 
-    throw_unless($component instanceof EditPage, RuntimeException::class, 'Expected EditPage Livewire component instance.');
-
-    arrangePageUrlHistory($component, $urls['canonical'], $urls['redirect']);
-
-    $subheading = $component->getSubheading();
-
-    expect($subheading)->toBeInstanceOf(Htmlable::class);
-    assert($subheading instanceof Htmlable);
-
-    expect($subheading->toHtml())
-        ->toContain('https://example.test/current-page')
-        ->toContain('<a href="https://example.test/current-page"')
-        ->not->toContain('https://example.test/old-page');
+    expect(preg_match('/<a\s+href="([^"]+)"[^>]*page-title-with-slug-link/', $component->html(), $match))->toBe(1)
+        ->and($match[1] ?? null)->toBe('https://example.test/current-page');
 });
 
 it('renders the edit page without a canonical page url', function (): void {
@@ -379,7 +363,7 @@ it('renders the edit page without a canonical page url', function (): void {
     ])
         ->assertSuccessful();
 
-    $component->assertSee(__('capell-admin::table.page_health_missing_url'));
+    $component->assertSee(__('capell-admin::table.page_availability_no_active_url'));
 
     $method = new ReflectionMethod(EditPage::class, 'getSavedNotification');
     $notification = $method->invoke($component->instance());
@@ -391,27 +375,7 @@ it('renders the edit page without a canonical page url', function (): void {
         ->toBeNull();
 });
 
-it('shows the draft preview action only for pending pages', function (): void {
-    Route::get('/admin/preview/page/{page}', fn (): string => 'Preview')
-        ->name('capell.admin.preview-page');
-
-    $draft = Page::factory()->pending()->createOne();
-    $published = Page::factory()->createOne(['visible_from' => now()->subDay()]);
-
-    Livewire::test(EditPage::class, [
-        'record' => $draft->getRouteKey(),
-    ])
-        ->assertSuccessful()
-        ->assertActionVisible('previewDraftPage');
-
-    Livewire::test(EditPage::class, [
-        'record' => $published->getRouteKey(),
-    ])
-        ->assertSuccessful()
-        ->assertActionHidden('previewDraftPage');
-});
-
-it('labels the primary button Publish on a live page, with no Save version and no tooltip covering the top bar', function (): void {
+it('labels the primary button Save on a live page, with no tooltip covering the top bar', function (): void {
     $page = Page::factory()->createOne([
         'visible_from' => now()->subDay(),
         'visible_until' => null,
@@ -421,8 +385,8 @@ it('labels the primary button Publish on a live page, with no Save version and n
         'record' => $page->getRouteKey(),
     ])
         ->assertActionVisible('save')
-        ->assertActionHasLabel('save', __('capell-admin::button.publish'))
-        ->assertActionHidden('saveDraft');
+        ->assertActionHasLabel('save', 'Save')
+        ->assertActionVisible('saveDraft');
 
     expect($livewire->instance()->getAction('save')?->getTooltip())->toBeNull();
 });
@@ -441,7 +405,7 @@ it('labels the primary button Publish only on a draft page', function (): void {
         ->assertActionVisible('saveDraft');
 });
 
-it('saves a scheduled page with Publish and leaves its date alone', function (): void {
+it('saves a scheduled page with Save draft and leaves its date alone', function (): void {
     $page = Page::factory()->withTranslations()->createOne(['visible_from' => now()->addWeek()->startOfMinute(), 'visible_until' => null]);
     $visibleFrom = $page->visible_from?->toDateTimeString();
 
@@ -450,11 +414,11 @@ it('saves a scheduled page with Publish and leaves its date alone', function ():
     ])
         ->assertActionVisible('save')
         ->assertActionHasLabel('save', __('capell-admin::button.publish'))
-        ->assertActionHidden('saveDraft')
+        ->assertActionVisible('saveDraft')
         ->fillForm(['name' => 'Edited without publishing'])
-        ->callAction('save')
+        ->callAction('saveDraft')
         ->assertHasNoFormErrors()
-        ->assertNotNotified(__('capell-admin::message.published_notification'));
+        ->assertNotNotified('Saved. Visitors see your changes now.');
 
     $page->refresh();
 
@@ -478,7 +442,7 @@ it('puts an expired page back on the site with Publish, clearing its end date', 
         ->fillForm(['name' => 'Edited and published'])
         ->callAction('save')
         ->assertHasNoFormErrors()
-        ->assertNotified(__('capell-admin::message.published_notification'));
+        ->assertNotified('Saved. Visitors see your changes now.');
 
     $page->refresh();
 
@@ -837,9 +801,9 @@ it('shows the publishing revisions link in the History drawer when a revision ex
 
     throw_unless($component instanceof EditPage, RuntimeException::class, 'Expected EditPage Livewire component instance.');
 
-    // The old Revisions entry under More is folded into History.
+    // Revisions is folded into History, which the Publish panel opens, so More has neither.
     expect(flatHeaderActionNames($component))->not->toContain('revisions')
-        ->toContain(EditPage::VERSION_HISTORY_ACTION);
+        ->not->toContain(EditPage::VERSION_HISTORY_ACTION);
 
     $livewire->assertActionVisible([EditPage::VERSION_HISTORY_ACTION, 'revisions'])
         ->assertActionHasLabel([EditPage::VERSION_HISTORY_ACTION, 'revisions'], __('capell-admin::button.revisions', ['count' => 1]));
@@ -1309,9 +1273,11 @@ it('requires confirmation before adding redirects from the url change notificati
 });
 
 it('warns when the page URL changes and clears the warning on the next save', function (): void {
+    // The editor offers a redirect only where none is added automatically.
+    config(['capell-redirects.auto_redirects.enabled' => false]);
+
     $language = Language::factory()->createOne();
     $page = Page::factory()->recycle($language)->withTranslations(slug: 'old-slug')->create();
-    $originalUrl = $page->pageUrl()->where('language_id', $language->getKey())->value('url');
 
     $component = Livewire::test(EditPage::class, [
         'record' => $page->getRouteKey(),
@@ -1335,16 +1301,7 @@ it('warns when the page URL changes and clears the warning on the next save', fu
         'type' => null,
     ]);
 
-    assertDatabaseHas(PageUrl::class, [
-        'pageable_id' => $page->getKey(),
-        'pageable_type' => $page->getMorphClass(),
-        'language_id' => $language->getKey(),
-        'url' => $originalUrl,
-        'type' => 'redirect',
-        'is_manual' => false,
-    ]);
-
-    assertDatabaseCount(PageUrl::class, 2);
+    assertDatabaseCount(PageUrl::class, 1);
 
     $component
         ->call('save')
@@ -1379,6 +1336,9 @@ it('does not show warning when url does not change', function (): void {
 });
 
 it('adds url redirect when url changes and user confirms', function (): void {
+    // The editor offers a redirect only where none is added automatically.
+    config(['capell-redirects.auto_redirects.enabled' => false]);
+
     $language = Language::factory()->createOne();
     $page = Page::factory()->recycle($language)->withTranslations(slug: 'old-slug')->create();
 
@@ -1420,6 +1380,9 @@ it('adds url redirect when url changes and user confirms', function (): void {
 });
 
 it('records redirects for child and grandchild urls after reparenting a page through the editor', function (): void {
+    // The editor offers a redirect only where none is added automatically.
+    config(['capell-redirects.auto_redirects.enabled' => false]);
+
     $language = Language::factory()->createOne();
     $site = Site::factory()->recycle($language)->withTranslations()->createOne();
     $oldParent = Page::factory()->recycle($site)->recycle($language)->withTranslations(slug: 'old-parent')->createOne();
@@ -1522,13 +1485,16 @@ it('records redirects for child and grandchild urls after reparenting a page thr
 });
 
 it('requires page url create permission before adding url redirects from page edits', function (): void {
-    foreach (['View:Page', 'Update:Page', 'Create:PageUrl'] as $permission) {
+    // The editor offers a redirect only where none is added automatically.
+    config(['capell-redirects.auto_redirects.enabled' => false]);
+
+    foreach (['View:Page', 'Update:Page', 'Publish:Page', 'Create:PageUrl'] as $permission) {
         Permission::findOrCreate($permission);
     }
 
     $language = Language::factory()->createOne();
     $page = Page::factory()->recycle($language)->withTranslations(slug: 'old-slug')->create();
-    $user = test()->createUserWithPermission(['View:Page', 'Update:Page']);
+    $user = test()->createUserWithPermission(['View:Page', 'Update:Page', 'Publish:Page']);
     $user->assignedSiteIds = collect([$page->site_id]);
 
     test()->actingAs($user);
@@ -1551,10 +1517,13 @@ it('requires page url create permission before adding url redirects from page ed
         ->dispatch('add-url-redirects', [$language->id => $originalUrl])
         ->assertForbidden();
 
-    assertDatabaseCount(PageUrl::class, 2);
+    assertDatabaseCount(PageUrl::class, 1);
 });
 
 it('ignores tampered redirect event payloads that were not recorded url changes', function (): void {
+    // The editor offers a redirect only where none is added automatically.
+    config(['capell-redirects.auto_redirects.enabled' => false]);
+
     $language = Language::factory()->createOne();
     $otherLanguage = Language::factory()->createOne();
     $page = Page::factory()->recycle($language)->withTranslations(slug: 'old-slug')->create();
@@ -1661,6 +1630,20 @@ it('can convert html content to blocks from the content editor hint action', fun
         ->and($blocks)->toHaveCount(1)
         ->and($block['type'])->toBe('content')
         ->and(trim(strip_tags(RichContentRenderer::make($block['data']['content'])->toHtml())))->toBe(trim(strip_tags((string) $content)));
+});
+
+it("offers block conversion only for a page, not for a package's page-like record", function (): void {
+    $convert = collect(ContentEditor::make('content')->getHintActions())
+        ->first(fn (Action $hint): bool => $hint->getName() === 'convertContentToBlocks');
+    throw_unless($convert instanceof Action, RuntimeException::class, 'Expected the conversion action.');
+    $editor = new EditPage;
+
+    $page = Page::factory()->withTranslations()->create();
+    data_set($editor, 'record', $page);
+    expect($convert->livewire($editor)->isVisible())->toBeTrue();
+
+    data_set($editor, 'record', FlatPage::query()->whereKey($page->getKey())->sole());
+    expect($convert->isVisible())->toBeFalse();
 });
 
 it('content structure conversion action is only added to the main page content editor', function (): void {

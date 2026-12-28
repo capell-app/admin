@@ -94,7 +94,7 @@ final class SiteHealthPage extends Page
     }
 
     /**
-     * The checks as report findings, one per check; the shared report puts failures first.
+     * The checks somebody has to act on, as report findings; the shared report puts failures first.
      *
      * @return list<ReportFindingData>
      */
@@ -104,12 +104,12 @@ final class SiteHealthPage extends Page
 
         foreach ($this->getReport()->sections() as $section) {
             foreach ($section->checks as $check) {
-                if ($this->passes($check)) {
+                if (! $check->fails() && ! $check->needsAttention()) {
                     continue;
                 }
 
                 $findings[] = new ReportFindingData(
-                    severity: $this->fails($check) ? ReportFindingSeverity::Critical : ReportFindingSeverity::Warning,
+                    severity: $check->fails() ? ReportFindingSeverity::Critical : ReportFindingSeverity::Warning,
                     title: $check->label,
                     description: $check->detail,
                     recordLabel: $section->label,
@@ -154,18 +154,40 @@ final class SiteHealthPage extends Page
     }
 
     /**
-     * Counts across every check, passing ones included.
+     * Everything that asks nothing of the owner: passing checks and notes, under the section they belong to.
+     *
+     * @return list<DiagnosticSectionData>
+     */
+    public function quietSections(): array
+    {
+        $sections = array_map(static fn (DiagnosticSectionData $section): DiagnosticSectionData => new DiagnosticSectionData(
+            $section->label,
+            array_values(array_filter($section->checks, static fn (DiagnosticCheckData $check): bool => $check->passes() || $check->isNote())),
+        ), $this->getReport()->sections());
+
+        return array_values(array_filter($sections, static fn (DiagnosticSectionData $section): bool => $section->checks !== []));
+    }
+
+    public function quietCount(): int
+    {
+        $counts = $this->getReport()->counts();
+
+        return $counts['passing'] + $counts['notes'];
+    }
+
+    /**
+     * Counts of what fails, what needs attention and what passes. Notes are counted on the closed part instead.
      *
      * @return list<ReportMetricData>
      */
     public function summary(): array
     {
-        $checks = collect($this->getReport()->sections())->flatMap(fn (DiagnosticSectionData $section): array => $section->checks);
+        $counts = $this->getReport()->counts();
 
         return [
-            new ReportMetricData((string) __('capell-admin::list_kit.health.failing'), $checks->filter(fn (DiagnosticCheckData $check): bool => $this->fails($check))->count()),
-            new ReportMetricData((string) __('capell-admin::list_kit.health.warnings'), $checks->reject(fn (DiagnosticCheckData $check): bool => $this->fails($check) || $this->passes($check))->count()),
-            new ReportMetricData((string) __('capell-admin::list_kit.health.passing'), $checks->filter(fn (DiagnosticCheckData $check): bool => $this->passes($check))->count()),
+            new ReportMetricData((string) __('capell-admin::list_kit.health.failing'), $counts['failing']),
+            new ReportMetricData((string) __('capell-admin::list_kit.health.warnings'), $counts['warnings']),
+            new ReportMetricData((string) __('capell-admin::list_kit.health.passing'), $counts['passing']),
         ];
     }
 
@@ -224,21 +246,6 @@ final class SiteHealthPage extends Page
         return $widget instanceof SiteHealthWidgetWithParameters
             ? $widget->parameters($this->normalisedSelectedSiteId())
             : [];
-    }
-
-    public function checkPasses(DiagnosticCheckData $check): bool
-    {
-        return $this->passes($check);
-    }
-
-    private function passes(DiagnosticCheckData $check): bool
-    {
-        return in_array($check->status, ['green', 'HIT'], true);
-    }
-
-    private function fails(DiagnosticCheckData $check): bool
-    {
-        return in_array($check->status, ['red', 'BYPASS'], true);
     }
 
     private function siteOptionLabel(Site $site): string

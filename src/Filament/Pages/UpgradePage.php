@@ -15,6 +15,7 @@ use Capell\Admin\Enums\CapellPermission;
 use Capell\Admin\Enums\NavigationGroupEnum;
 use Capell\Admin\Filament\Concerns\HasCapellPageShield;
 use Capell\Admin\Support\Permissions\CapellAbility;
+use Capell\Admin\Support\Upgrade\ComposerUpdateCommand;
 use Capell\Core\Actions\Upgrade\BuildUpgradeReadinessReportAction;
 use Capell\Core\Data\Upgrade\UpgradeReadinessReportData;
 use Capell\Core\Enums\Upgrade\UpgradeRunEventLevel;
@@ -27,6 +28,7 @@ use Capell\Core\Support\TableName;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Filament\Support\Facades\FilamentView;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -43,6 +45,9 @@ use UnitEnum;
 class UpgradePage extends Page
 {
     use HasCapellPageShield;
+
+    /** Where a package that can run the update shows its button. What it renders takes the place of the command. */
+    public const string UPDATE_EVERYTHING_HOOK = 'capell-admin::upgrade.update-everything';
 
     private const string UPDATE_NOTICE_DISMISSALS_TABLE = 'marketplace_update_notice_dismissals';
 
@@ -158,6 +163,24 @@ class UpgradePage extends Page
         return (string) __('capell-admin::generic.update_status_up_to_date', ['current' => $installed]);
     }
 
+    public function looksForUpdates(): bool
+    {
+        return CheckForUpdatesAction::isTurnedOn();
+    }
+
+    /** Whether the page has the Check now button. */
+    public function offersCheck(): bool
+    {
+        return CheckForUpdatesAction::configuredChoice() !== false;
+    }
+
+    public function updateCheckOffNote(): string
+    {
+        return $this->offersCheck()
+            ? (string) __('capell-admin::generic.update_check_off')
+            : (string) __('capell-admin::generic.update_check_off_configured');
+    }
+
     public function updateDistanceLabel(): string
     {
         $versionsBehind = collect($this->updateNotices())
@@ -166,7 +189,7 @@ class UpgradePage extends Page
             ->max();
 
         if (! is_int($versionsBehind)) {
-            return (string) __('capell-admin::generic.update_distance_unknown');
+            return $this->offersCheck() ? (string) __('capell-admin::generic.update_distance_unknown') : '';
         }
 
         if ($versionsBehind === 0) {
@@ -305,7 +328,7 @@ class UpgradePage extends Page
     public function checkForUpdates(): null
     {
         try {
-            $wasSuccessful = CheckForUpdatesAction::run() === true;
+            $wasSuccessful = CheckForUpdatesAction::run(askedByPerson: true) === true;
         } catch (Throwable $throwable) {
             Notification::make('update-check-failed')
                 ->danger()
@@ -458,7 +481,29 @@ class UpgradePage extends Page
             return (string) __('capell-admin::generic.unknown');
         }
 
-        return 'composer update ' . implode(' ', $composerNames);
+        return ComposerUpdateCommand::for(array_values($composerNames));
+    }
+
+    /** The one command for everything the page lists: Core and all extensions together, other makers' included. */
+    public function updateEverythingCommand(): string
+    {
+        $names = [];
+
+        foreach ([...$this->securityAdvisories(), ...$this->bugAdvisories(), ...$this->updateNotices()] as $notice) {
+            $names = [...$names, ...$this->noticeComposerNames($notice)];
+        }
+
+        // On a production site Laravel asks first, with No already chosen, so the command to copy says --force.
+        return ComposerUpdateCommand::for(array_values(array_unique($names))) . ' && php artisan capell:upgrade --force';
+    }
+
+    /** The box of a package that can run the update, or an empty string where none can or this person may not. */
+    public function updateEverythingBox(): string
+    {
+        return trim(FilamentView::renderHook(self::UPDATE_EVERYTHING_HOOK, data: [
+            'command' => $this->updateEverythingCommand(),
+            'hasUpdates' => [...$this->securityAdvisories(), ...$this->bugAdvisories(), ...$this->updateNotices()] !== [],
+        ])->toHtml());
     }
 
     /**
@@ -541,6 +586,9 @@ class UpgradePage extends Page
                 ->label(__('capell-admin::button.check_now'))
                 ->icon('heroicon-o-arrow-path')
                 ->color('gray')
+                ->visible(fn (): bool => $this->offersCheck())
+                ->requiresConfirmation(fn (): bool => ! $this->looksForUpdates())
+                ->modalDescription(fn (): ?string => $this->looksForUpdates() ? null : (string) __('capell-admin::generic.update_check_consent'))
                 ->action(fn (): null => $this->checkForUpdates()),
             Action::make('dryRunUpgrade')
                 ->label(__('capell-admin::button.preview_changes'))

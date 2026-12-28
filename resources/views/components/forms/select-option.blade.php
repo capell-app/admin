@@ -4,9 +4,11 @@
     'icon' => '',
     'image' => '',
     'label' => '',
+    'note' => '',
     'prefix' => '',
     'states' => [],
     'relationships' => [],
+    'detailsInListOnly' => false,
     'inline' => false,
     'size' => '',
 ])
@@ -50,6 +52,12 @@
                 @if ($count)
                     <span class="text-xs">({{ $count }})</span>
                 @endif
+
+                @if ($note)
+                    <span class="text-xs text-gray-500 dark:text-gray-400">
+                        {{ $note }}
+                    </span>
+                @endif
             </div>
         </span>
         @if ($description)
@@ -61,7 +69,12 @@
         @endif
 
         @if ($states !== [] || $relationships !== [])
-            <div class="mt-1 flex flex-wrap gap-1">
+            <div
+                @class([
+                    'mt-1 flex flex-wrap gap-1',
+                    '[.fi-select-input-value-label_&]:hidden' => $detailsInListOnly,
+                ])
+            >
                 @include('capell-admin::components.record-state-summary', [
                     'states' => $states,
                     'relationships' => $relationships,

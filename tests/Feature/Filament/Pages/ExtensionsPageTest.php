@@ -40,8 +40,10 @@ use Capell\Admin\Tests\Fixtures\Autoload\TestDashboardFilamentWidgetForRegistrar
 use Capell\Admin\Tests\Fixtures\ClusterPackage\src\Filament\Pages\FixtureClusteredPage;
 use Capell\Admin\Tests\Fixtures\ClusterPackage\src\Filament\Pages\FixtureInheritingClusteredPage;
 use Capell\Admin\Tests\Fixtures\Extensions\FakeExtensionCatalogueMetadataProvider;
+use Capell\Admin\Tests\Fixtures\Metrics\SiteAdminMetricsTestCollector;
 use Capell\Core\Actions\DisablePackageAction;
 use Capell\Core\Actions\EnablePackageAction;
+use Capell\Core\Actions\Extensions\PutExtensionFilesInPlaceAction;
 use Capell\Core\Actions\Scaffolding\ScaffoldPackageAction;
 use Capell\Core\Contracts\SettingsContract;
 use Capell\Core\Data\Scaffolding\PackageScaffoldInputData;
@@ -58,7 +60,9 @@ use Capell\Core\Support\Extensions\ExtensionPosition;
 use Capell\Core\Support\Extensions\InstalledExtensionRepository;
 use Capell\Core\Support\Manifest\CapellManifestData;
 use Capell\Core\Support\Marketplace\MarketplaceAssetUrl;
+use Capell\Core\Support\Metrics\MetricCollectorRegistry;
 use Capell\Core\Support\PackageRegistry\CapellPackageRegistry;
+use Capell\Core\Support\PackageRegistry\PackageCacheFreshness;
 use Capell\Core\Support\Packages\InstalledRuntimeLifecycle;
 use Capell\Core\Support\Packages\PackageSurfaceRegistrar;
 use Capell\Core\Support\Process\ProcessFactoryInterface;
@@ -90,6 +94,17 @@ use Symfony\Component\Process\Process;
 require_once dirname(__DIR__, 6) . '/tests/Support/DomQuery.php';
 
 uses(CreatesAdminUser::class)->group('extension');
+
+dataset('package list', ['cached' => [true], 'not cached' => [false]]);
+
+afterEach(function (): void {
+    $before = $this->packageListBefore ?? null;
+
+    if ($before !== null) {
+        $path = resolve(PackageCacheFreshness::class)->cachePath();
+        is_string($before) ? File::put($path, $before) : File::delete($path);
+    }
+});
 
 function grantExtensionsPageAccess(): void
 {
@@ -141,6 +156,17 @@ function extensionPackagePath(): string
 function useInRequestExtensionRemoval(): void
 {
     app()->bind(ExtensionRemovalCoordinator::class, InRequestExtensionRemovalCoordinator::class);
+}
+
+/**
+ * Production has its list of packages cached, and so has this suite after `optimize`: a removal then builds the list again
+ * in a process of its own. The file belongs to the whole test process, so afterEach puts back what was there.
+ */
+function cachePackageList(bool $isCached): void
+{
+    $path = resolve(PackageCacheFreshness::class)->cachePath();
+    test()->packageListBefore = File::exists($path) ? File::get($path) : false;
+    $isCached ? File::put($path, '<?php return [];') : File::delete($path);
 }
 
 function fakeExtensionsPageComposerAvailability(): void
@@ -448,6 +474,7 @@ it('says everything is up to date when the Update available list is empty', func
     )->textContent);
 
     expect($emptyHeading('updates'))->toBe(__('capell-admin::generic.extensions_up_to_date_heading'))
+        ->and($emptyHeading('uninstalled'))->toBe('Nothing else to add here')
         ->and($emptyHeading('installed'))->toBe(__('capell-admin::generic.no_extensions_available_heading'));
 });
 
@@ -1137,10 +1164,14 @@ it('can re-enable a disabled extension from the extensions page', function (): v
     DisablePackageAction::run(CapellCore::getPackage('vendor/local-extension'));
     CapellAdmin::registerExtensionPage('vendor/local-extension', UpgradePage::class);
 
+    // Bug caught: turning an extension on left the scripts and styles of its pages answering 404.
+    PutExtensionFilesInPlaceAction::shouldRun()->once()->andReturn(false);
+
     Livewire::test(InstalledExtensionsFilamentWidget::class)
         ->assertSuccessful()
         ->assertTableActionVisible('enableExtension', record: 'vendor/local-extension')
         ->callTableAction('enableExtension', record: 'vendor/local-extension')
+        ->assertNotified(__('capell-admin::message.extension_files_failed'))
         ->assertDispatched('refresh-sidebar')
         ->assertTableActionHidden('enableExtension', record: 'vendor/local-extension')
         ->assertTableActionDoesNotExist('disableExtension');
@@ -1216,6 +1247,8 @@ it('can install an uninstalled local extension from the extensions page', functi
         version: '1.2.3',
     );
     CapellAdmin::registerExtensionPage('vendor/local-extension', UpgradePage::class);
+
+    PutExtensionFilesInPlaceAction::shouldRun()->once()->andReturn(true);
 
     Livewire::test(InstalledExtensionsFilamentWidget::class)
         ->assertSuccessful()
@@ -1474,7 +1507,7 @@ it('shows an unavailable package modal for registry-missing installed records', 
     expect(CapellExtension::query()->where('composer_name', 'vendor/missing-extension')->exists())->toBeTrue();
 });
 
-it('can uninstall one extension and remove its Composer package files when requested', function (): void {
+it('can uninstall one extension and remove its Composer package files when requested', function (bool $isPackageListCached): void {
     grantExtensionsPageManagementAccess();
     fakeExtensionsPageComposerAvailability();
 
@@ -1485,6 +1518,7 @@ it('can uninstall one extension and remove its Composer package files when reque
     );
     CapellCore::markPackageInstalled('vendor/local-extension');
     CapellAdmin::registerExtensionPage('vendor/local-extension', UpgradePage::class);
+    cachePackageList($isPackageListCached);
     bindSuccessfulExtensionsPageComposerRemoveProcess('vendor/local-extension');
 
     // Ticking "delete the package files" turns this uninstall into a
@@ -1507,7 +1541,7 @@ it('can uninstall one extension and remove its Composer package files when reque
 
     expect(CapellExtension::query()->where('composer_name', 'vendor/local-extension')->exists())->toBeFalse()
         ->and(CapellCore::isPackageInstalled('vendor/local-extension'))->toBeFalse();
-});
+})->with('package list');
 
 it('refuses a web triggered uninstall that deletes the package when server side tooling is disabled', function (): void {
     grantExtensionsPageManagementAccess();
@@ -1541,7 +1575,7 @@ it('refuses a web triggered uninstall that deletes the package when server side 
         ]));
 });
 
-it('shows a focused failure notification when Composer package deletion fails', function (): void {
+it('shows a focused failure notification when Composer package deletion fails', function (bool $isPackageListCached): void {
     grantExtensionsPageManagementAccess();
     fakeExtensionsPageComposerAvailability();
 
@@ -1552,6 +1586,7 @@ it('shows a focused failure notification when Composer package deletion fails', 
     );
     CapellCore::markPackageInstalled('vendor/local-extension');
     CapellAdmin::registerExtensionPage('vendor/local-extension', UpgradePage::class);
+    cachePackageList($isPackageListCached);
     bindFailingExtensionsPageComposerRemoveProcess('vendor/local-extension');
 
     // The admin panel's deletion is a web-triggered Composer write, so the host
@@ -1571,7 +1606,7 @@ it('shows a focused failure notification when Composer package deletion fails', 
 
     expect(CapellExtension::query()->where('composer_name', 'vendor/local-extension')->exists())->toBeFalse()
         ->and(CapellCore::isPackageInstalled('vendor/local-extension'))->toBeFalse();
-});
+})->with('package list');
 
 it('refuses a web triggered package deletion when server side tooling is disabled', function (): void {
     grantExtensionsPageManagementAccess();
@@ -2030,6 +2065,7 @@ it('keeps the extensions hub free of sub navigation and moves sibling extension 
 
 it('does not suppress core page navigation when registering extension pages', function (): void {
     test()->actingAsAdmin();
+    resolve(MetricCollectorRegistry::class)->register(SiteAdminMetricsTestCollector::class);
 
     CapellAdmin::registerExtensionPage('vendor/local-extension', PlainRegisteredExtensionPage::class);
 
@@ -2098,6 +2134,16 @@ function bindMixedExtensionsPageComposerRemoveProcesses(array $packageOutcomes):
 
             return extensionsPageComposerRemoveProcess($packageName, $packageOutcomes[$packageName] ?? false);
         });
+
+    // The list of packages is built again after a removal, whether or not Composer succeeded, where it is cached.
+    $rebuild = Mockery::mock(Process::class)->shouldIgnoreMissing();
+    $rebuild->shouldReceive('getExitCode')->andReturn(0);
+
+    $factory
+        ->shouldReceive('make')
+        ->with(Mockery::on(static fn (array $command): bool => in_array('capell:package-cache', $command, true)), Mockery::type('string'), Mockery::type('array'))
+        ->times(File::exists(resolve(PackageCacheFreshness::class)->cachePath()) ? count($packageOutcomes) : 0)
+        ->andReturn($rebuild);
 
     app()->instance(ProcessFactoryInterface::class, $factory);
 }
@@ -2250,6 +2296,25 @@ it('does not display an urgent health badge for an advisory without an action', 
 
     expect(domElement(domXPath($html), '//*[@data-extension-row]')->getAttribute('data-extension-status'))->toBe('active')
         ->and($html)->not->toContain('data-extension-attention');
+});
+
+it('names what must be installed first on an extension that has no Install button yet', function (): void {
+    grantExtensionsPageAccess();
+    CapellCore::registerPackage('vendor/parent-look', path: __DIR__);
+    CapellCore::registerPackage('vendor/child-look', path: __DIR__);
+    CapellCore::getPackage('vendor/parent-look')->shortName = 'Parent Look';
+    CapellCore::getPackage('vendor/child-look')->requirements = ['capell-app/core', 'vendor/parent-look'];
+
+    $row = fn (): string => view('capell-admin::filament.pages.extensions.extension-row', [
+        'record' => ['label' => 'Child Look', 'packageName' => 'vendor/child-look', 'installed' => false],
+    ])->render();
+
+    expect(domElement(domXPath($row()), '//*[@data-extension-install-first]')->textContent)
+        ->toContain('Install or enable first: Parent Look');
+
+    CapellCore::forcePackageInstalled('vendor/parent-look');
+
+    expect($row())->not->toContain('data-extension-install-first');
 });
 
 it('shows an extension row group in plain words with capitals for acronyms', function (string $group, string $shown): void {

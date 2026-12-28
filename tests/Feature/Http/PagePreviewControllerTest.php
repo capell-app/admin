@@ -2,9 +2,14 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Actions\AssignPermissionsToRole;
+use Capell\Admin\Actions\EnsureCapellPermissionsAction;
 use Capell\Admin\Actions\Pages\IssuePagePreviewTokenAction;
+use Capell\Admin\Actions\SeedDefaultRolesAction;
 use Capell\Admin\Actions\Themes\CreateThemePreviewUrlAction;
-use Capell\Admin\Filament\Resources\Pages\Actions\PreviewDraftPageHeaderAction;
+use Capell\Admin\Enums\PageEnum;
+use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Enums\RolePreset;
 use Capell\Admin\Tests\Support\Models\TeamScopedPanelUser;
 use Capell\Core\Contracts\Themes\ThemePreviewRendererInterface;
 use Capell\Core\Models\Language;
@@ -13,6 +18,7 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\Core\Models\Theme;
+use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\Core\Support\Security\LockdownStore;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
@@ -138,7 +144,7 @@ it('retains preview access to assigned sites outside the current authoring scope
     $site = Site::factory()->language($english)->theme($theme)->withTranslations([$english, $french])->createOne();
     $authoring = Site::factory()->language($english)->theme($theme)->withTranslations([$english])->createOne();
     $page = Page::factory()->site($site)->withTranslations([$english, $french])->createOne();
-    $actor = createPagePreviewSiteEditor([$site, $authoring], canViewPages: true);
+    $actor = createPagePreviewSiteEditor([$site, $authoring], canEditPages: true);
 
     $renderer = Mockery::mock(ThemePreviewRendererInterface::class);
     $renderer->shouldReceive('render')->once()->withArgs(fn (Theme $theme, Site $site, Page $page, ?Language $language = null): bool => $language?->is($french) === true)
@@ -181,7 +187,7 @@ it('enforces lockdown on a valid signed page preview', function (): void {
     }
 });
 
-it('refuses a signed draft preview to a site editor who may not view its pages', function (string $preview): void {
+it('refuses a signed draft preview to a site editor who may not edit its pages', function (string $preview): void {
     $theme = Theme::factory()->defaultMeta()->createOne();
     $site = Site::factory()->theme($theme)->withTranslations()->createOne();
     $page = Page::factory()->site($site)->withTranslations(languages: $site->language)->createOne();
@@ -194,31 +200,35 @@ it('refuses a signed draft preview to a site editor who may not view its pages',
         }
     });
 
-    test()->actingAsAdmin();
-    $url = $preview === 'page'
-        ? IssuePagePreviewTokenAction::run($page)
-        : CreateThemePreviewUrlAction::run($theme, $site, $page);
+    // Both may change themes, so only the right to the page tells them apart. A theme link is made for the person who opens it.
+    $changeThemes = Permission::findOrCreate('Update:Theme', 'web');
+    $link = function (TeamScopedPanelUser $viewer) use ($preview, $theme, $site, $page): string {
+        test()->actingAs($viewer);
 
-    test()->actingAs(createPagePreviewSiteEditor([$site], canViewPages: true))
-        ->get($url)->assertOk()->assertSee('draft body');
+        return $preview === 'page'
+            ? IssuePagePreviewTokenAction::run($page)
+            : CreateThemePreviewUrlAction::run($theme, $site, $page);
+    };
+
+    $editor = createPagePreviewSiteEditor([$site], canEditPages: true);
+    Role::query()->where('name', 'page-preview-viewer')->firstOrFail()->givePermissionTo($changeThemes);
+    test()->get($link($editor))->assertOk()->assertSee('draft body');
     session()->flush();
-    test()->actingAs(createPagePreviewSiteEditor([$site], canViewPages: false))
-        ->get($url)->assertForbidden()->assertDontSee('draft body');
+    $outsider = createPagePreviewSiteEditor([$site], canEditPages: false);
+    Role::query()->where('name', 'page-preview-outsider')->firstOrFail()->givePermissionTo($changeThemes);
+    test()->get($link($outsider))->assertForbidden()->assertDontSee('draft body');
 })->with(['page', 'theme']);
 
-it('offers the draft preview only to editors who may view the page', function (): void {
-    $site = Site::factory()->withTranslations()->createOne();
-    $page = Page::factory()->site($site)->withTranslations(languages: $site->language)->createOne(['visible_from' => now()->addWeek()]);
+it('refuses a page preview to somebody who may only look at the page', function (): void {
+    $site = Site::factory()->theme(Theme::factory()->defaultMeta()->createOne())->withTranslations()->createOne();
+    $page = Page::factory()->site($site)->withTranslations(languages: $site->language)->createOne();
+    test()->actingAsAdmin();
+    $url = IssuePagePreviewTokenAction::run($page);
+    $reader = createPagePreviewSiteEditor([$site], canEditPages: true);
+    Role::query()->where('name', 'page-preview-viewer')->firstOrFail()->revokePermissionTo('Update:Page');
+    resolve(PermissionRegistrar::class)->forgetCachedPermissions();
 
-    test()->actingAs(createPagePreviewSiteEditor([$site], canViewPages: true));
-    // The page editor runs under the page's site scope.
-    setPermissionsTeamId($site->getKey());
-    expect(PreviewDraftPageHeaderAction::make()->record($page)->isVisible())->toBeTrue();
-
-    // Without View:Page the signed preview answers 403, so the editor is not offered it.
-    test()->actingAs(createPagePreviewSiteEditor([$site], canViewPages: false));
-    setPermissionsTeamId($site->getKey());
-    expect(PreviewDraftPageHeaderAction::make()->record($page)->isVisible())->toBeFalse();
+    test()->actingAs($reader)->get($url)->assertForbidden();
 });
 
 it('sends a signed-out visitor to the panel sign-in before the preview signature is checked', function (): void {
@@ -230,16 +240,50 @@ it('sends a signed-out visitor to the panel sign-in before the preview signature
     test()->actingAsAdmin()->get($tampered)->assertForbidden();
 });
 
+it('shows a draft to the author and the editor of its site, and to nobody else', function (?RolePreset $role, bool $isOnItsSite, int $status): void {
+    AssignPermissionsToRole::run(resources: ResourceEnum::cases(), pages: PageEnum::cases());
+    EnsureCapellPermissionsAction::run();
+    SeedDefaultRolesAction::run();
+    config(['auth.providers.users.model' => TeamScopedPanelUser::class, 'permission.teams' => true]);
+    resolve(PermissionRegistrar::class)->teams = true;
+    $site = Site::factory()->theme(Theme::factory()->defaultMeta()->createOne())->withTranslations()->createOne();
+    $page = Page::factory()->site($site)->withTranslations(languages: $site->language)->createOne(['visible_from' => PublishSentinel::draftValue()]);
+    app()->instance(ThemePreviewRendererInterface::class, new class implements ThemePreviewRendererInterface
+    {
+        #[Override]
+        public function render(Theme $theme, Site $site, Page $page, ?Language $language = null, ?SiteDomain $siteDomain = null): Response
+        {
+            return new Response('draft body');
+        }
+    });
+    $address = IssuePagePreviewTokenAction::run($page);
+
+    if ($role instanceof RolePreset) {
+        $person = TeamScopedPanelUser::query()->create(['name' => $role->name, 'email' => fake()->unique()->safeEmail(), 'password' => bcrypt('password')]);
+        $person->assignRoleForSite($isOnItsSite ? $site : Site::factory()->createOne(), Role::query()->where('name', $role->roleName())->firstOrFail());
+        setPermissionsTeamId(null);
+        test()->actingAs($person->refresh());
+    }
+
+    $response = test()->get($address)->assertStatus($status);
+    $status === 200 ? $response->assertSee('draft body') : $response->assertDontSee('draft body');
+})->with([
+    'a visitor' => [null, true, 302],
+    'an author' => [RolePreset::Author, true, 200],
+    'an editor' => [RolePreset::Editor, true, 200],
+    'an author of another site' => [RolePreset::Author, false, 403],
+]);
+
 /**
  * A persisted panel user whose only roles are on the given sites, as a site-scoped editor is.
  *
  * @param  list<Site>  $sites
  */
-function createPagePreviewSiteEditor(array $sites, bool $canViewPages): TeamScopedPanelUser
+function createPagePreviewSiteEditor(array $sites, bool $canEditPages): TeamScopedPanelUser
 {
-    $role = Role::query()->firstOrCreate(['name' => $canViewPages ? 'page-preview-viewer' : 'page-preview-outsider', 'guard_name' => 'web']);
-    if ($canViewPages) {
-        $role->givePermissionTo(Permission::findOrCreate('View:Page', 'web'));
+    $role = Role::query()->firstOrCreate(['name' => $canEditPages ? 'page-preview-viewer' : 'page-preview-outsider', 'guard_name' => 'web']);
+    if ($canEditPages) {
+        $role->givePermissionTo(Permission::findOrCreate('View:Page', 'web'), Permission::findOrCreate('Update:Page', 'web'));
     }
 
     // The panel re-reads the signed-in user through the auth provider, so it must load the site-scoped model, as a host's does.

@@ -140,17 +140,20 @@ function livePageForReviewGuard(array $attributes = []): Page
     ]);
 }
 
-it('saves a live page straight away for an editor who cannot publish when nothing can stage their edits', function (): void {
+it('gives an editor who cannot publish a draft of a live page, and nothing that changes the page', function (): void {
     $page = livePageForReviewGuard();
     signInPageContributor($page);
+    $name = $page->name;
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
-        ->assertActionVisible('save')
-        ->fillForm(['name' => 'Saved straight away'])
-        ->callAction('save')
-        ->assertHasNoFormErrors();
+        ->assertActionHidden('save')
+        ->assertActionVisible('saveDraft')
+        ->assertFormFieldEnabled('name')
+        ->set('data.name', 'Not reviewed')
+        ->call('save')
+        ->assertNotified(__('capell-admin::message.page_changes_need_review'));
 
-    expect($page->refresh()->name)->toBe('Saved straight away');
+    expect($page->refresh()->name)->toBe($name);
 });
 
 it('refuses a direct save onto a page visitors see from an editor who cannot publish', function (array $attributes): void {
@@ -427,13 +430,19 @@ it('treats a staged copy as the review itself, not as the page visitors see', fu
         ->and(PageReviewGuard::requiresReview($editor, $page))->toBeTrue();
 });
 
-it('guards nothing when the installed handler cannot stage edits for review', function (): void {
+it('guards the page visitors see, but not one taken off the site, when the installed handler cannot stage edits for review', function (): void {
     app()->instance(PageReviewGuard::HANDLER, new class {});
     $page = livePageForReviewGuard();
+    $takenDown = livePageForReviewGuard(['visible_until' => now()->subDay()]);
     $editor = signInPageContributor($page);
 
     expect(PageReviewGuard::handler())->toBeNull()
-        ->and(PageReviewGuard::requiresReview($editor, $page))->toBeFalse();
+        ->and(PageReviewGuard::requiresReview($editor, $page))->toBeTrue()
+        ->and(PageReviewGuard::requiresReview($editor, $takenDown))->toBeFalse();
+
+    bindReviewStagingHandler();
+
+    expect(PageReviewGuard::requiresReview($editor, $takenDown))->toBeTrue();
 });
 
 /**
@@ -474,13 +483,13 @@ it('still lets that editor delete a page nobody has published', function (): voi
     expect($page->fresh()?->trashed())->toBeTrue();
 });
 
-it('lets an editor delete a live page from the list when nothing can stage their edits', function (): void {
+it('refuses deleting a live page from the list when nothing can stage their edits either', function (): void {
     $page = livePageForReviewGuard();
     signInPageContributor($page, listWriteAffixes());
 
     Livewire::test(ListPages::class)->callTableBulkAction('delete', [$page]);
 
-    expect($page->fresh()?->trashed())->toBeTrue();
+    expect($page->fresh()?->trashed())->toBeFalse();
 });
 
 it('refuses bulk restore and force delete of a page that was live from an editor whose changes need review', function (string $action): void {
@@ -880,8 +889,11 @@ function createPageFromCreateForm(Site $site, Blueprint $blueprint, string $name
         ->assertHasNoFormErrors();
 }
 
-it('saves a new page as a draft, and hides Save and publish, for a creator who cannot publish when edits can be staged', function (): void {
-    bindReviewStagingHandler();
+it('saves a new page as a draft, and hides Save and publish, for a creator who cannot publish', function (bool $handler): void {
+    if ($handler) {
+        bindReviewStagingHandler();
+    }
+
     $site = creatorSite();
     $blueprint = Blueprint::factory()->page()->createOne();
     signInPageCreator($site);
@@ -893,29 +905,25 @@ it('saves a new page as a draft, and hides Save and publish, for a creator who c
 
     expect(Page::query()->where('name', 'Contributor page')->firstOrFail()->publishVisibilityState())
         ->toBe(PublishVisibilityStateEnum::draft);
-});
+})->with(['with staging' => [true], 'without staging' => [false]]);
 
-it('still publishes a new page on creation for a publisher, and for a creator when nothing can stage edits', function (bool $handler, bool $publisher): void {
+it('still publishes a new page on creation for a publisher', function (bool $handler): void {
     if ($handler) {
         bindReviewStagingHandler();
     }
 
     $site = creatorSite();
     $blueprint = Blueprint::factory()->page()->createOne();
-    $creator = signInPageCreator($site);
+    signInPageCreator($site)->givePermissionTo(CapellPermission::PublishPage->name());
 
-    if ($publisher) {
-        $creator->givePermissionTo(CapellPermission::PublishPage->name());
-    }
-
-    Livewire::test(CreatePage::class)->assertSee(__('capell-admin::button.save_and_publish'));
+    Livewire::test(CreatePage::class)->assertSee('Publish');
     createPageFromCreateForm($site, $blueprint, 'Published page');
 
     expect(Page::query()->where('name', 'Published page')->firstOrFail()->publishVisibilityState())
         ->not->toBe(PublishVisibilityStateEnum::draft);
 })->with([
-    'publisher with staging' => [true, true],
-    'creator without staging' => [false, false],
+    'with staging' => [true],
+    'without staging' => [false],
 ]);
 
 it('makes a copy of a live page a draft for a creator who cannot publish when edits can be staged', function (): void {
@@ -953,7 +961,7 @@ it('keeps the dates of a page a creator makes inside an open workspace, which go
     $blueprint = Blueprint::factory()->page()->createOne();
     signInPageCreator($site);
 
-    Livewire::test(CreatePage::class)->assertSee(__('capell-admin::button.save_and_publish'));
+    Livewire::test(CreatePage::class)->assertSee('Publish');
     createPageFromCreateForm($site, $blueprint, 'Workspace page');
 
     Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
@@ -964,4 +972,51 @@ it('keeps the dates of a page a creator makes inside an open workspace, which go
     expect(Page::query()->where('name', 'Workspace page')->firstOrFail()->publishVisibilityState())->not->toBe(PublishVisibilityStateEnum::draft)
         ->and(Page::query()->where('name', 'Workspace copy')->firstOrFail()->publishVisibilityState())->not->toBe(PublishVisibilityStateEnum::draft)
         ->and($created->exists)->toBeTrue();
+});
+
+it('asks who may publish a page only a few times to draw its editor, and asks again afterwards', function (): void {
+    $page = livePageForReviewGuard();
+    signInPageContributor($page);
+    $asked = 0;
+    $mayPublish = true;
+    Gate::before(function (Authenticatable $user, string $ability) use (&$asked, &$mayPublish): ?bool {
+        if ($ability !== 'publish') {
+            return null;
+        }
+
+        $asked++;
+
+        return $mayPublish;
+    });
+
+    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])->assertOk();
+
+    expect($asked)->toBeLessThanOrEqual(30)
+        ->and($editor->instance()->editsNeedReview())->toBeFalse();
+
+    $mayPublish = false;
+
+    expect($editor->instance()->editsNeedReview())->toBeTrue();
+});
+
+it('refuses a save by somebody who lost the right to publish after opening the page', function (): void {
+    $page = livePageForReviewGuard();
+    signInPageContributor($page);
+    $name = $page->name;
+    $mayPublish = true;
+    Gate::before(function (Authenticatable $user, string $ability) use (&$mayPublish): ?bool {
+        return $ability === 'publish' ? $mayPublish : null;
+    });
+
+    $editor = Livewire::test(EditPage::class, ['record' => $page->getRouteKey()])
+        ->assertActionVisible('save')
+        ->fillForm(['name' => 'Not allowed any more']);
+
+    $mayPublish = false;
+
+    $editor->call('save')
+        ->assertNotified(__('capell-admin::message.page_changes_need_review'))
+        ->assertActionHidden('save');
+
+    expect($page->refresh()->name)->toBe($name);
 });

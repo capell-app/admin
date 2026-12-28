@@ -4,16 +4,22 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Http\Controllers;
 
+use Capell\Admin\Actions\Pages\ResolveContentLockRecordAction;
 use Capell\Admin\Actions\Pages\ResolvePageJourneyLanguageAction;
 use Capell\Admin\Support\AdminPanelEntrypoint;
 use Capell\Admin\Support\Filament\FilamentPanels;
+use Capell\Admin\Support\PanelAdmission;
+use Capell\Core\Contracts\Pageable;
+use Capell\Core\Contracts\Themes\PreviewsPageLikeRecords;
 use Capell\Core\Contracts\Themes\ThemePreviewRendererInterface;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Theme;
 use Capell\Core\Support\Permissions\SiteAccess;
+use Capell\Core\Support\Publishing\ReviewableRecords;
 use Filament\Facades\Filament;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Routing\Controller as BaseController;
 use Illuminate\Support\Facades\Gate;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
@@ -21,6 +27,21 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 final class PagePreviewController extends BaseController
 {
     public function __invoke(Page $page): SymfonyResponse
+    {
+        return $this->preview($page);
+    }
+
+    public function record(string $type, string $record): SymfonyResponse
+    {
+        $page = ResolveContentLockRecordAction::run($type, $record);
+
+        abort_unless(ReviewableRecords::includes($page), SymfonyResponse::HTTP_NOT_FOUND);
+
+        return $this->preview($page);
+    }
+
+    /** @param  Model&Pageable<covariant Model>  $page */
+    private function preview(Model&Pageable $page): SymfonyResponse
     {
         $actor = $this->ensureAdmin();
         if ($actor instanceof SymfonyResponse) {
@@ -33,8 +54,8 @@ final class PagePreviewController extends BaseController
         abort_unless($site instanceof Site, SymfonyResponse::HTTP_NOT_FOUND);
 
         $this->abortUnlessActorCanPreviewSite($actor, $site);
-        // A signed link can outlive the viewer's permission to read this draft.
-        abort_unless(Gate::forUser($actor)->allows('view', $page), SymfonyResponse::HTTP_FORBIDDEN);
+        // A preview is for people who edit the page, and a signed link can outlive that permission.
+        abort_unless(Gate::forUser($actor)->allows('update', $page), SymfonyResponse::HTTP_FORBIDDEN);
 
         $theme = $site->theme;
         abort_unless($theme instanceof Theme, SymfonyResponse::HTTP_NOT_FOUND);
@@ -48,7 +69,15 @@ final class PagePreviewController extends BaseController
 
         $siteDomain = $language === null ? null : $site->siteDomains()->enabled()->where('language_id', $language->id)->orderByDesc('default')->first();
 
-        $response = resolve(ThemePreviewRendererInterface::class)->render($theme, $site, $page, $language, $siteDomain);
+        $renderer = resolve(ThemePreviewRendererInterface::class);
+
+        if ($page instanceof Page) {
+            $response = $renderer->render($theme, $site, $page, $language, $siteDomain);
+        } else {
+            abort_unless($renderer instanceof PreviewsPageLikeRecords, SymfonyResponse::HTTP_NOT_FOUND);
+
+            $response = $renderer->renderRecord($theme, $site, $page, $language, $siteDomain);
+        }
 
         $response->headers->set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
         $response->headers->set('Pragma', 'no-cache');
@@ -67,7 +96,7 @@ final class PagePreviewController extends BaseController
         }
 
         abort_unless(
-            $actor->canAccessPanel(FilamentPanels::get(AdminPanelEntrypoint::panel())),
+            PanelAdmission::admits($actor, FilamentPanels::get(AdminPanelEntrypoint::panel())),
             SymfonyResponse::HTTP_FORBIDDEN,
         );
 

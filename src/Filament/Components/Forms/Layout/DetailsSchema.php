@@ -60,6 +60,8 @@ class DetailsSchema
                 ->description(__('capell-admin::generic.layout_availability_description'))
                 ->columnSpanFull()
                 ->columns()
+                // A new layout is ready to use as it is, so its box starts with the name alone.
+                ->collapsed(in_array($schema->getOperation(), ['create', 'createOption'], true))
                 ->schema([
                     TextInput::make('order')
                         ->label(__('capell-admin::form.order'))
@@ -141,7 +143,7 @@ class DetailsSchema
             ->hint(__('capell-admin::generic.layout_theme_info'))
             ->hintAction(
                 HintEditAction::make('edit-theme')
-                    ->visible(fn (?int $state, Get $get): bool => (blank($state)) && (bool) $get('site_id'))
+                    ->visible(fn (?int $state, Get $get): bool => (blank($state)) && (bool) $get('site_id') && ThemeResource::canAccess())
                     ->url(
                         function (HintEditAction $action, Get $get): string {
                             /** @var class-string<Site> $model */

@@ -6,6 +6,7 @@ namespace Capell\Admin\Filament\Resources\Pages\Tables;
 
 use Capell\Admin\Actions\Blueprints\UpdateBlueprintAction;
 use Capell\Admin\Actions\Pages\BuildPageDeletionImpactAction;
+use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Actions\Pages\ResolvePageJourneyLanguageAction;
 use Capell\Admin\Actions\Pages\ScopePagesNeedingAttentionAction;
 use Capell\Admin\Contracts\Extenders\PageTableExtender;
@@ -15,7 +16,10 @@ use Capell\Admin\Enums\AdminZone;
 use Capell\Admin\Enums\FilamentColorEnum;
 use Capell\Admin\Enums\PageAttentionEnum;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Filament\Actions\ForceDeleteAction;
 use Capell\Admin\Filament\Actions\ForceDeleteBulkAction;
+use Capell\Admin\Filament\Actions\Page\NewPageAction;
+use Capell\Admin\Filament\Actions\RestorePageAction;
 use Capell\Admin\Filament\Actions\RestorePageBulkAction;
 use Capell\Admin\Filament\Actions\Table\ReplicatePageAction;
 use Capell\Admin\Filament\Components\Tables\Actions\EditAction;
@@ -40,10 +44,12 @@ use Capell\Admin\Filament\Resources\Pages\Actions\BulkPublishPagesBulkAction;
 use Capell\Admin\Filament\Resources\Pages\Actions\BulkRevertToDraftBulkAction;
 use Capell\Admin\Filament\Resources\Pages\Actions\BulkSchedulePagesBulkAction;
 use Capell\Admin\Filament\Resources\Pages\Actions\ExportPagesBulkAction;
+use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
 use Capell\Admin\Support\AdminZoneRegistry;
 use Capell\Admin\Support\DatabaseUrlExpression;
 use Capell\Admin\Support\Loader\SiteLoader;
+use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
 use Capell\Admin\Support\PageUrlPresenter;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Core\Actions\GetEditPageResourceUrlAction;
@@ -113,7 +119,8 @@ class PagesTable implements TableConfigurator
             ->columnManagerColumns(3)
             ->recordClasses(self::recordClasses(...))
             ->recordActions([
-                EditAction::make()->url(self::getJourneyRecordUrl(...)),
+                RestorePageAction::make(),
+                EditAction::make()->url(self::getJourneyRecordUrl(...))->hidden(self::hasDeletedType(...)),
                 ActionGroup::make([
                     VisitUrlAction::make(),
                     Action::make('edit-layout')
@@ -146,13 +153,19 @@ class PagesTable implements TableConfigurator
 
                             UpdateBlueprintAction::run($blueprint, $data);
                         }),
+                    NewPageAction::make('addSubPage')
+                        ->pageResource(self::pageResourceOf($table))
+                        ->languageIdUsing(fn (HasTable $livewire): mixed => $livewire->getTableFilterState('filter')['language_id'] ?? null)
+                        ->underRecord(),
                     ReplicatePageAction::make(),
                     DeleteAction::make()
                         ->modalContent(fn (PageModel $record): Factory|View => view('capell-admin::components.record-deletion-impact', [
                             'impact' => BuildPageDeletionImpactAction::run($record),
                         ]))
                         ->before(self::beforeRecordDelete(...))
-                        ->after(self::afterRecordDeleted(...)),
+                        ->after(self::afterRecordDeleted(...))
+                        ->successNotification(DeletedRecordsMessage::afterOne(...)),
+                    ForceDeleteAction::make(),
                 ])
                     ->color('gray'),
             ])
@@ -169,7 +182,9 @@ class PagesTable implements TableConfigurator
                         'impact' => resolve(BuildPageDeletionImpactAction::class)->handleMany($records),
                     ]))
                     ->before(self::beforeBulkDelete(...))
-                    ->after(self::afterBulkDelete(...)),
+                    ->after(self::afterBulkDelete(...))
+                    ->successNotification(DeletedRecordsMessage::afterSeveral(...))
+                    ->failureNotification(DeletedRecordsMessage::afterSeveral(...)),
                 RestorePageBulkAction::make(),
                 ForceDeleteBulkAction::make()
                     ->authorizeIndividualRecords('forceDelete')
@@ -299,15 +314,17 @@ class PagesTable implements TableConfigurator
                 ->toggleable(),
             PageAvailabilityColumn::make('availability')
                 ->toggleable(isToggledHiddenByDefault: true),
-            PagePublishStatusColumn::make('publish_status'),
-            DateColumn::make('updated_at'),
+            PagePublishStatusColumn::make('publish_status')
+                ->hidden(self::showsOnlyDeleted(...)),
+            DateColumn::make('updated_at')
+                ->hidden(self::showsOnlyDeleted(...)),
             TextColumn::make('translation.title')
                 ->label(__('capell-admin::table.title'))
                 ->state(static fn (PageModel $record): ?string => $record->title)
                 ->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('parent.name')
                 ->label(__('capell-admin::table.parent'))
-                ->sortable()
+                ->sortable(query: self::applyParentSort(...))
                 ->limit(60)
                 ->toggleable(isToggledHiddenByDefault: true)
                 ->url(self::getParentRecordUrl(...)),
@@ -322,8 +339,10 @@ class PagesTable implements TableConfigurator
                 ->searchable(query: self::applyUrlSearch(...))
                 ->getStateUsing(self::getUrlColumnState(...))
                 ->toggleable(isToggledHiddenByDefault: true),
+            // On from the start where a site has a second language, so its owner finds what is missing.
             LanguagesColumn::make('translations.language')
-                ->hidden(self::hasOneLanguagePerSite(...)),
+                ->hidden(self::hasOneLanguagePerSite(...))
+                ->toggleable(),
             TextColumn::make('layout.name')
                 ->label(__('capell-admin::table.layout'))
                 ->sortable()
@@ -418,7 +437,7 @@ class PagesTable implements TableConfigurator
 
     protected static function getRecordUrl(PageModel $record): ?string
     {
-        return GetEditPageResourceUrlAction::run($record);
+        return ResolvePageEditorProviderAction::run($record)['url'];
     }
 
     /**
@@ -428,6 +447,14 @@ class PagesTable implements TableConfigurator
     protected static function applySiteFilterQuery(Builder $query): Builder
     {
         return SiteAccess::current()->scope($query, 'id')->ordered();
+    }
+
+    /** Every row then says "Deleted", so the date it was deleted and its Restore button get the room, on a phone above all. */
+    protected static function showsOnlyDeleted(HasTable $livewire): bool
+    {
+        $value = $livewire->getTableFilterState('trashed')['value'] ?? null;
+
+        return filled($value) && ! (bool) $value;
     }
 
     /**
@@ -689,7 +716,7 @@ class PagesTable implements TableConfigurator
             'ancestors',
             'layout',
             'site' => self::includeTrashedSite(...),
-            'blueprint',
+            'blueprint' => static fn (BuilderContract $type): BuilderContract => $type->withTrashed(),
             'pageUrls' => self::includeOrderedPageUrls(...),
             'pageUrl.siteDomain',
         ];
@@ -701,16 +728,19 @@ class PagesTable implements TableConfigurator
             $relations['translation'] = fn (BuilderContract $query): BuilderContract => $query->with('language')
                 ->select(['translatable_id', 'translatable_type', 'language_id', 'title'])
                 ->when($languageId, self::applyTranslationLanguageFilter(...));
-        } else {
-            $relations[] = 'translations';
         }
+
+        // Also what says in which editor each row opens, read here once for the whole list.
+        $relations[] = 'translations';
 
         if (self::isTableColumnVisible($livewire, 'parent.name')) {
             $relations['parent'] = self::includeParentType(...);
         }
 
-        if (self::isTableColumnVisible($livewire, 'translations.language')) {
+        if (self::isTableColumnVisible($livewire, 'translations.language') && ! self::hasOneLanguagePerSite()) {
             $relations[] = 'translations.language';
+            // The languages of each page's own site, so the list can name the ones a page lacks.
+            $relations['site'] = static fn (BuilderContract $site): BuilderContract => self::includeTrashedSite($site)->with('languages');
         }
 
         if (self::isTableColumnVisible($livewire, 'creator.name')) {
@@ -723,12 +753,9 @@ class PagesTable implements TableConfigurator
 
         return $query
             ->whereHas('site', self::includeTrashedSite(...))
-            ->whereHas(
-                'blueprint',
-                function (BuilderContract $query) use ($livewire): void {
-                    self::applyTypeResourceConstraint($query, $livewire);
-                },
-            )
+            ->tap(static fn (Builder $pages): Builder => PageResource::whereType($pages, static function (BuilderContract $type) use ($livewire): void {
+                self::applyTypeResourceConstraint($type, $livewire);
+            }))
             ->with($relations)
             ->withCount([
                 'children' => fn (Builder $query): Builder => SiteAccess::current()->scope($query),
@@ -752,6 +779,9 @@ class PagesTable implements TableConfigurator
         $systemPages = $livewire->getTableFilterState('system_pages')['value'] ?? null;
         if ($systemPages !== null) {
             $systemPages = (bool) $systemPages;
+        } elseif (self::showsOnlyDeleted($livewire)) {
+            // A deleted system page can come back too, and the message after the delete links here.
+            $systemPages = true;
         }
 
         throw_if(! $livewire instanceof ResourcePage && ! $livewire instanceof HasPageResource, InvalidArgumentException::class, $livewire::class . ' must be an instance of \Filament\Resources\Pages and HasPageResource');
@@ -878,16 +908,35 @@ class PagesTable implements TableConfigurator
      * @param  Builder<PageModel>  $query
      * @return Builder<PageModel>
      */
+    protected static function applyParentSort(Builder $query, string $direction): Builder
+    {
+        $page = $query->getModel();
+
+        // A page's parent is a page as well, so the parent's row needs a name of its own here.
+        return $query->orderBy(
+            $page->newQueryWithoutScopes()
+                ->from($page->getTable(), 'parent_page')
+                ->select('parent_page.name')
+                ->whereColumn('parent_page.id', $page->qualifyColumn('parent_id'))
+                ->limit(1),
+            $direction === 'desc' ? 'desc' : 'asc',
+        );
+    }
+
+    /**
+     * @param  Builder<PageModel>  $query
+     * @return Builder<PageModel>
+     */
     protected static function applyNameSearch(Builder $query, string $search): Builder
     {
         $relevance = CapellDatabase::for($query->getModel())
             ->queryDialect()
             ->textRelevance(SqlFragment::raw($query->getQuery()->getGrammar()->wrap(TableName::resolve('pages') . '.name')), $search);
 
-        $query->where('name', 'like', sprintf('%%%s%%', $search))
+        $query->whereLike('name', sprintf('%%%s%%', $search))
             ->orWhereHas(
                 'translations',
-                fn (BuilderContract $query): BuilderContract => $query->where('title', 'like', sprintf('%%%s%%', $search)),
+                fn (BuilderContract $query): BuilderContract => $query->whereLike('title', sprintf('%%%s%%', $search)),
             );
         $relevance->applyOrder($query->getQuery());
 
@@ -902,7 +951,7 @@ class PagesTable implements TableConfigurator
     {
         return $query->whereHas(
             'pageUrl',
-            fn (BuilderContract $query): BuilderContract => $query->where('url', 'like', sprintf('%%%s%%', $search))
+            fn (BuilderContract $query): BuilderContract => $query->whereLike('url', sprintf('%%%s%%', $search))
                 ->orWhereHas(
                     'site',
                     fn (BuilderContract $query): BuilderContract => $query->whereHas(
@@ -912,7 +961,7 @@ class PagesTable implements TableConfigurator
                 )
                 ->orWhereHas(
                     'pageable',
-                    fn (BuilderContract $query): BuilderContract => $query->where('name', 'like', sprintf('%%%s%%', $search)),
+                    fn (BuilderContract $query): BuilderContract => $query->whereLike('name', sprintf('%%%s%%', $search)),
                 ),
         );
     }
@@ -927,8 +976,7 @@ class PagesTable implements TableConfigurator
 
         $query->whereColumn(TableName::resolve('site_domains') . '.language_id', TableName::resolve('page_urls') . '.language_id');
 
-        new SqlFragment($url->sql . ' LIKE ?', [...$url->bindings, sprintf('%%%s%%', $search)])
-            ->applyWhere($query->getQuery());
+        $url->applyWhereLike($query->getQuery(), sprintf('%%%s%%', $search));
 
         return $query;
     }
@@ -1004,10 +1052,10 @@ class PagesTable implements TableConfigurator
             'page_speed_status',
         ];
 
-        return [
+        return ListKit::fewFilters([
             ...static::filtersForNames($filters, $orderedFilterNames),
             ...static::remainingFilters($filters, $orderedFilterNames),
-        ];
+        ]);
     }
 
     /**
@@ -1062,7 +1110,8 @@ class PagesTable implements TableConfigurator
         /** @var class-string<Language> $model */
         $model = Language::class;
 
-        $activeTabSiteId = $livewire instanceof ListRecords ? $livewire->activeTab : null;
+        // The "all" and "none" tabs are not sites, so they do not narrow the languages.
+        $activeTabSiteId = $livewire instanceof ListRecords && is_numeric($livewire->activeTab) ? (int) $livewire->activeTab : null;
 
         $query = $model::query();
 
@@ -1075,8 +1124,8 @@ class PagesTable implements TableConfigurator
 
         if ($search !== null && $search !== '') {
             $query
-                ->where('name', 'like', sprintf('%%%s%%', $search))
-                ->orWhere('code', 'like', sprintf('%%%s%%', $search));
+                ->whereLike('name', sprintf('%%%s%%', $search))
+                ->orWhereLike('code', sprintf('%%%s%%', $search));
         }
 
         return $query
@@ -1092,8 +1141,30 @@ class PagesTable implements TableConfigurator
         return RequestReadMemo::remember(__METHOD__ . '|' . auth()->id(), static fn (): int => SiteLoader::getTotalSites());
     }
 
+    /** @return class-string<PageResource> */
+    private static function pageResourceOf(Table $table): string
+    {
+        $livewire = $table->getLivewire();
+        $resource = $livewire instanceof ResourcePage ? $livewire::getResource() : null;
+
+        /** @var class-string<PageResource> $resource */
+        $resource = is_string($resource) && is_a($resource, PageResource::class, true) ? $resource : AdminSurfaceLookup::resource(ResourceEnum::Page);
+
+        return $resource;
+    }
+
+    private static function hasDeletedType(PageModel $record): bool
+    {
+        return $record->blueprint->trashed();
+    }
+
     private static function getJourneyRecordUrl(PageModel $record, HasTable $livewire): ?string
     {
+        // Such a page has no editor until Restore brings its type back.
+        if (self::hasDeletedType($record)) {
+            return null;
+        }
+
         $url = static::getRecordUrl($record);
         $language = ResolvePageJourneyLanguageAction::run($record->site_id, $livewire->getTableFilterState('filter')['language_id'] ?? null);
 

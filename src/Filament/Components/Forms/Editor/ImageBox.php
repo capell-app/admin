@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\Components\Forms\Editor;
 
+use Capell\Admin\Support\Media\LibraryUploadRule;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\RichEditor;
@@ -36,7 +37,7 @@ final class ImageBox
                         ? __('capell-admin::image_box.photo')
                         : __('capell-admin::image_box.replace'))
                     ->helperText(__('capell-admin::image_box.limit', ['limit' => self::limit($component)]))
-                    ->acceptedFileTypes($component->getFileAttachmentsAcceptedFileTypes() ?? ['image/*'])
+                    ->acceptedFileTypes($component->getFileAttachmentsAcceptedFileTypes() ?? LibraryUploadRule::PICTURE_TYPES)
                     ->maxSize($component->getFileAttachmentsMaxSize())
                     ->storeFiles(false)
                     // Only a new upload is taken here, so no stored file is ever named or described.
@@ -83,6 +84,7 @@ final class ImageBox
                     'size' => __('capell-admin::image_box.problems.too_big', ['limit' => self::limit($component)]),
                     'type' => __('capell-admin::image_box.problems.type', ['types' => self::typeNames($types)]),
                     'failed' => __('capell-admin::image_box.problems.failed'),
+                    'lost' => __('capell-admin::image_box.problems.lost'),
                     'uploading' => __('capell-admin::image_box.uploading'),
                 ],
             ], JSON_THROW_ON_ERROR)),

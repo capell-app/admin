@@ -17,15 +17,15 @@ Admin extends these Capell surfaces:
 
 ## Recovery and setup controls
 
-Recently Deleted searches and pages through permitted deleted Pages, Media and Layouts. Layouts are listed only to people who can see layouts, and restoring one brings back its containers as they were when it was deleted. Counts exclude inaccessible records. Resource links open the existing deleted-only filter; restore and permanent-delete policies still apply. The sidebar link shows to anyone given the Recently deleted page. Blueprints and Sites are not listed; Sites restore from the Sites list.
+Pages, Media, Layouts and Sites restore from their own lists. Choose **Only deleted records** in the list's filter, or follow the link in the message that appears after a delete; each deleted record then shows **Restore** in its row. Restoring a layout brings back its containers as they were when it was deleted. The list keeps to the sites and records the person may see, and the restore and permanent-delete policies still apply. An old bookmark to `/recently-deleted` opens the deleted pages.
 
 Settings preserve saved dashboard visibility, including an intentionally empty main dashboard. **Restore recommended main dashboard layout** resets the main layout in the form; Save applies it without resetting Extensions. Explicit install/setup repair remains available for legacy configuration.
 
 The default image source must belong to the allowed image-source preset. Older inconsistent configuration still falls back to an allowed source at runtime, and individual fields can impose narrower restrictions.
 
-The stored Core `default_locale` property remains available for host integrations. Foundation admin language follows the enabled user preference, falling back to `app.locale`; public language follows the resolved site and route. The language setup section links to authorised user and site settings without changing that precedence. Host applications must document any additional consumers of `default_locale`.
+The admin language follows the enabled user preference, falling back to `app.locale`; public language follows the resolved site and route. The language setup section links to authorised user and site settings without changing that precedence.
 
-Site Health marks unused optimiser tool/profile prerequisites **Not configured**. Optimiser capability registration, pipeline configuration, generated artefacts and outstanding database queue work keep active readiness checks applicable. Failed and in-flight critical-CSS diagnostics remain visible independently. Tools must be available to the worker running generation; a web-host check does not prove worker readiness. Normal stylesheet delivery remains available.
+Site Health lists only what fails or needs somebody to act. Passing checks, and notes about parts the site does not use or that could not be measured, are in one closed part. Unused optimiser tool/profile prerequisites are such a note. Optimiser capability registration, pipeline configuration, generated artefacts and outstanding database queue work keep active readiness checks applicable. Failed and in-flight critical-CSS diagnostics remain visible independently. Tools must be available to the worker running generation; a web-host check does not prove worker readiness. Normal stylesheet delivery remains available.
 
 ## What Admin gives developers and teams
 
@@ -150,6 +150,8 @@ Deletion and retention:
 Applications with a non-trivial admin design should use Filament's custom Vite theme flow: import Filament's theme stylesheet in the application's `resources/css/filament/{panel}/theme.css`, add `@source` entries for the application's and package-provided Blade/PHP class producers, register it with the panel's `viteTheme()` call, and build it with Vite. That file owns normal admin tokens, components, utilities, and custom styles.
 
 The application theme cannot, however, repair the order of a separately registered Filament stylesheet. Filament renders registered extension stylesheets before the panel's Vite theme, and CSS layer order is fixed by the first layer declaration encountered. An extension stylesheet that starts with `@layer components` can therefore make the later theme's base reset override component utilities. Admin registers `resources/css/filament/admin/layer-order.css` as a request-loaded `Css` asset and emits it at `PanelsRenderHook::STYLES_BEFORE`, establishing Tailwind's order before any registered package styles load.
+
+Admin's own styles follow it at the same hook, as published assets: `capell-admin.css` for Capell's elements and `capell-panel.css` for Filament's elements in Capell's panel. An application's theme does not import them and loads after them. Neither file uses a CSS layer, so only theme rules outside every `@layer` can override them; a rule inside a layer, such as `@layer components`, cannot. An application that adds Capell to its own panel gets only `capell-admin.css`, on Capell's screens.
 
 Keep this prelude in the Filament asset pipeline. Do not copy it into an application's Vite theme or replace it with an inline style: both are too late when another registered stylesheet declared a layer first. The Admin install and upgrade commands run `filament:assets`, which publishes the asset; the application Vite build produces the hashed custom theme separately. After installing or upgrading Admin, verify both the published prelude and the Vite theme independently, then inspect their order in the rendered authenticated admin HTML if styling is missing.
 

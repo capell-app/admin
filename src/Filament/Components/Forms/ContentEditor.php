@@ -11,6 +11,8 @@ use Capell\Admin\Filament\Components\Forms\Editor\RichEditor;
 use Capell\Admin\Filament\Components\Forms\Editor\TinyEditor;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Core\Enums\ContentStructure;
+use Capell\Core\Models\Page;
+use Capell\Core\Support\Publishing\PageReviewGuard;
 use Filament\Actions\Action;
 
 class ContentEditor
@@ -88,6 +90,10 @@ class ContentEditor
                 ->icon('heroicon-m-squares-2x2')
                 ->link()
                 ->visible(fn (mixed $livewire): bool => $livewire instanceof EditPage
+                    // It changes the page itself, not its draft.
+                    && (! $livewire->editsNeedReview() || PageReviewGuard::canStage($livewire->record))
+                    // Only a page can keep its own mode; a package's page-like record follows its type.
+                    && $livewire->record instanceof Page
                     && $livewire->record->content_structure !== ContentStructure::Blocks)
                 ->action(function (mixed $livewire): void {
                     if ($livewire instanceof EditPage) {

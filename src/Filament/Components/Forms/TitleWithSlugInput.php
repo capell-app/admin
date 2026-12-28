@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\Components\Forms;
 
+use Capell\Admin\Support\Pages\AutomaticPageAddress;
 use Capell\Core\Support\Slug\SlugGenerator;
 use Closure;
 use Filament\Forms\Components\Hidden;
@@ -18,6 +19,7 @@ use Filament\Schemas\Components\Utilities\Set;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Support\Stringable;
+use Normalizer;
 
 class TitleWithSlugInput
 {
@@ -65,6 +67,13 @@ class TitleWithSlugInput
         ?Closure $slugSlugifier = null,
         string|Closure $slugRuleRegex = '/^[a-z0-9\-\_]*$/',
         string|Closure|null $slugLabelPostfix = null,
+        bool|Closure $urlVisitLinkVisible = true,
+
+        // Whether the title and slug are required, when that depends on the form
+        ?Closure $required = null,
+
+        // How many more addresses there are, and where they are listed
+        ?Closure $otherAddresses = null,
     ): FusedGroup {
         $fieldTitle ??= 'title';
         $fieldSlug ??= 'slug';
@@ -99,7 +108,8 @@ class TitleWithSlugInput
                         $slugAutoUpdateDisabled = true;
                     }
 
-                    if (! (bool) $slugAutoUpdateDisabled && filled($state)) {
+                    // An emptied title takes the address it gave with it.
+                    if (! (bool) $slugAutoUpdateDisabled) {
                         $set($slugStatePath, self::slugify($slugSlugifier, $state));
                     }
 
@@ -111,11 +121,15 @@ class TitleWithSlugInput
             ->afterStateUpdatedJs(
                 function () use ($slugStatePath): string {
                     $setSlugState = SlugGenerator::slugifyState("\$state ?? ''", $slugStatePath);
+                    $length = AutomaticPageAddress::LENGTH;
 
                     return <<<JS
                         const slugAutoUpdateDisabled = \$get('slug_auto_update_disabled');
-                        if (! slugAutoUpdateDisabled && \$state) {
+                        if (! slugAutoUpdateDisabled) {
                             {$setSlugState}
+                            if (slug.length > {$length}) {
+                                \$set('{$slugStatePath}', slug.slice(0, {$length} + 1).replace(/-[^-]*$/, '').slice(0, {$length}));
+                            }
                         }
                     JS;
                 },
@@ -123,6 +137,10 @@ class TitleWithSlugInput
 
         if (in_array('required', $titleRules, true)) {
             $textInput->required();
+        }
+
+        if ($required instanceof Closure) {
+            $textInput->required($required);
         }
 
         if ($titleLabel === null) {
@@ -143,6 +161,7 @@ class TitleWithSlugInput
             // Custom SlugInput methods
             ->slugInputAutoUpdateDisabledStatePath('slug_auto_update_disabled')
             ->slugInputVisitLinkRoute($urlVisitLinkRoute)
+            ->slugInputVisitLinkVisible($urlVisitLinkVisible)
             ->slugInputVisitLinkLabel($urlVisitLinkLabel)
             ->slugInputContext(fn (string $context): string => in_array($context, ['edit', 'editOption'], true) ? 'edit' : 'create')
             ->slugInputRecordSlug(fn (?Model $record): ?string => $record?->getAttribute($fieldSlug))
@@ -156,6 +175,7 @@ class TitleWithSlugInput
             ->slugInputBaseUrl($urlHost)
             ->slugInputShowUrl($urlHostVisible)
             ->slugInputSlugLabelPostfix($slugLabelPostfix)
+            ->slugInputOtherAddresses($otherAddresses)
             ->slugInputHelperText(fn (SlugInput $component): ?string => $component->getReadOnly() ? (string) __('capell-admin::form.slug_lock_helper') : null)
 
             // Default TextInput methods
@@ -170,7 +190,7 @@ class TitleWithSlugInput
             ->rules($slugRules)
             ->statePath($slugStatePath)
             ->afterStateUpdated(
-                function (SlugInput $component, Set $set, mixed $state, ?Model $record, string $operation) use ($slugAfterStateUpdated): void {
+                function (SlugInput $component, Get $get, Set $set, mixed $state, ?Model $record, string $operation) use ($slugAfterStateUpdated, $slugSlugifier, $fieldTitle): void {
                     if ($record instanceof Model && in_array($operation, ['edit', 'editOption'], true)) {
                         return;
                     }
@@ -179,12 +199,25 @@ class TitleWithSlugInput
                         $component->evaluate($slugAfterStateUpdated);
                     }
 
-                    $set('slug_auto_update_disabled', $state !== null && trim($state) !== '');
+                    // The browser sends the address the title gave along with the title. Only another one was typed.
+                    $title = $get($fieldTitle);
+                    $isFromTitle = is_string($title) && in_array($state, [self::slugify($slugSlugifier, $title), self::browserSlug($title)], true);
+
+                    $set('slug_auto_update_disabled', $state !== null && trim($state) !== '' && ! $isFromTitle);
                 },
             );
 
         if (in_array('required', $slugRules, true)) {
             $slugInput->required();
+        }
+
+        if ($required instanceof Closure) {
+            $slugInput->required($required);
+        }
+
+        // Messages name the field as the screen does.
+        if ($slugLabel !== null) {
+            $slugInput->validationAttribute(Str::lcfirst($slugLabel));
         }
 
         $slugRuleUniqueParameters !== []
@@ -196,7 +229,8 @@ class TitleWithSlugInput
             ->dehydrated(false)
             ->afterStateHydrated(
                 fn (Hidden $component, string $operation, ?Model $record): Hidden => $component->state(
-                    $operation === 'edit' && filled($record),
+                    // A tab can start with an address that no title may change.
+                    $component->getState() === true || ($operation === 'edit' && filled($record)),
                 ),
             );
 
@@ -222,6 +256,15 @@ class TitleWithSlugInput
 
         return is_callable($slugifier)
             ? $slugifier($text)
-            : Str::slug($text);
+            : AutomaticPageAddress::fromText($text);
+    }
+
+    /** The address the title field gives in the browser, which spells some letters differently: see afterStateUpdatedJs(). */
+    private static function browserSlug(string $title): string
+    {
+        $letters = (string) preg_replace('/[\x{0300}-\x{036f}]/u', '', (string) Normalizer::normalize($title, Normalizer::FORM_D));
+        $slug = trim((string) preg_replace('/[^a-z0-9]+/', '-', mb_strtolower($letters)), '-');
+
+        return strlen($slug) <= AutomaticPageAddress::LENGTH ? $slug : AutomaticPageAddress::fromText($slug);
     }
 }

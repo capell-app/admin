@@ -40,6 +40,12 @@ const formComponents = [
         entry: 'components/media-drop-upload',
         output: 'components/media-drop-upload',
     },
+    // It waits for the package's component while it loads, which takes a newer target than the others.
+    {
+        entry: 'components/text-box',
+        output: 'components/text-box',
+        target: ['es2022'],
+    },
 ]
 
 formComponents.forEach((component) => {
@@ -49,10 +55,11 @@ formComponents.forEach((component) => {
         format: 'esm',
         entryPoints: [`./resources/js/${component.entry}.js`],
         outfile: `./publishes/build/js/${component.output}.js`,
+        ...(component.target ? { target: component.target } : {}),
     })
 })
 
-const richContentPlugins = ['highlight']
+const richContentPlugins = ['highlight', 'stored-html']
 
 richContentPlugins.forEach((plugin) => {
     compile({
@@ -64,11 +71,15 @@ richContentPlugins.forEach((plugin) => {
     })
 })
 
-// A plain script, loaded once by the text box itself.
-compile({
-    ...defaultOptions,
-    platform: 'browser',
-    format: 'iife',
-    entryPoints: ['./resources/js/filament/text-images.js'],
-    outfile: './publishes/build/js/filament/text-images.js',
+// Plain scripts: the text box loads the first once itself, and Capell's own screens load the second in their head.
+const plainScripts = ['text-images', 'keep-newer-state']
+
+plainScripts.forEach((script) => {
+    compile({
+        ...defaultOptions,
+        platform: 'browser',
+        format: 'iife',
+        entryPoints: [`./resources/js/filament/${script}.js`],
+        outfile: `./publishes/build/js/filament/${script}.js`,
+    })
 })

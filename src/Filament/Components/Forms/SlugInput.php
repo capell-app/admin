@@ -37,11 +37,15 @@ class SlugInput extends TextInput
 
     protected ?Closure $visitLinkRoute = null;
 
+    protected bool|Closure $isVisitLinkVisible = true;
+
     protected string|Closure|null $visitLinkLabel = null;
 
     protected ?Closure $slugInputModelName = null;
 
     protected string|Closure|null $slugLabelPostfix = null;
+
+    protected ?Closure $otherAddresses = null;
 
     protected ?string $autoUpdateDisabledStatePath = null;
 
@@ -72,6 +76,14 @@ class SlugInput extends TextInput
     public function slugInputVisitLinkRoute(?Closure $visitLinkRoute): static
     {
         $this->visitLinkRoute = $visitLinkRoute;
+
+        return $this;
+    }
+
+    /** Whether the address is a link. When it is not, it shows as plain text. */
+    public function slugInputVisitLinkVisible(bool|Closure $condition = true): static
+    {
+        $this->isVisitLinkVisible = $condition;
 
         return $this;
     }
@@ -148,6 +160,20 @@ class SlugInput extends TextInput
         return $this->evaluate($this->slugLabelPostfix);
     }
 
+    /** @param  Closure|null  $otherAddresses  gives how many more addresses the record has and where they are listed */
+    public function slugInputOtherAddresses(?Closure $otherAddresses): static
+    {
+        $this->otherAddresses = $otherAddresses;
+
+        return $this;
+    }
+
+    /** @return array{count: int, url: string}|null */
+    public function getOtherAddresses(): ?array
+    {
+        return $this->evaluate($this->otherAddresses);
+    }
+
     public function slugInputRecordSlug(Closure $recordSlug): static
     {
         $this->recordSlug = $recordSlug;
@@ -164,6 +190,10 @@ class SlugInput extends TextInput
     {
         $recordSlug = $this->getRecordSlug();
         if ($recordSlug === null || $recordSlug === '') {
+            return null;
+        }
+
+        if ($this->evaluate($this->isVisitLinkVisible) !== true) {
             return null;
         }
 

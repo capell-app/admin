@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Capell\Admin\Contracts\Media\AdminMediaFieldFactory;
 use Capell\Admin\Filament\Components\Forms\ImageSourcePicker;
+use Capell\Admin\Support\Media\AdminSpatieMediaFieldFactory;
 use Capell\Admin\Tests\Fixtures\ImageSourceUploadForm;
 use Capell\Core\Settings\CoreSettings;
 use Filament\Forms\Components\FileUpload;
@@ -136,4 +137,37 @@ it('refuses a scripted SVG in the image upload source and accepts a static one',
         ->assertHasNoErrors();
 
     expect(Storage::disk('public')->allFiles())->toHaveCount(1);
+});
+
+it('gives Change the click that opens the file box, inside the picker it looks in', function (): void {
+    // Bug caught: Filament dropped the click from the button, so Change opened nothing while the script itself worked.
+    Storage::fake('public');
+    Storage::disk('public')->put('capell/image-sources/shop.png', UploadedFile::fake()->image('shop.png')->getContent());
+
+    $html = Livewire::test(ImageSourceUploadForm::class, ['isCompact' => true])
+        ->set('data.meta.image_source.path', ['stored' => 'capell/image-sources/shop.png'])
+        ->html();
+    $page = new DOMDocument;
+    @$page->loadHTML('<body>' . $html);
+    $buttons = new DOMXPath($page)->query('//*[@data-image-source-picker]//button[contains(@*[name()="wire:click"], "changeImage")]');
+    $change = $buttons instanceof DOMNodeList ? $buttons->item(0) : null;
+    throw_unless($change instanceof DOMElement, RuntimeException::class, 'Expected one Change button.');
+
+    expect($change->getAttribute('x-on:click.capture'))->toContain("closest('[data-image-source-picker]')", 'input[type=file]');
+});
+
+it('says the page image is uploaded while there is no way to pick an existing photo', function (): void {
+    app()->bind(AdminMediaFieldFactory::class, AdminSpatieMediaFieldFactory::class);
+
+    [$all] = imageSourcePickerChildren(ImageSourcePicker::make('image')->allowedSources(['url', 'upload', 'media']));
+    [$withoutMedia] = imageSourcePickerChildren(ImageSourcePicker::make('image')->allowedSources(['url', 'upload']));
+
+    expect($all->getOptions())->toBe([
+        'media' => 'Upload a photo',
+        'upload' => 'Upload a file (not kept in Media)',
+        'url' => 'Paste a link',
+    ])->and($withoutMedia->getOptions())->toBe([
+        'upload' => 'Upload a file',
+        'url' => 'Paste a link',
+    ]);
 });

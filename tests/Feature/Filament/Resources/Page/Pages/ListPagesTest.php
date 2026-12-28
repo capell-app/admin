@@ -249,6 +249,39 @@ it('does not create a second page at an address that is already taken', function
     expect(Page::query()->where('site_id', $site->id)->where('name', 'About')->count())->toBe(1);
 });
 
+it('adds a sub-page from the row of its parent, on the parent’s site and in one of its languages', function (): void {
+    $english = Language::factory()->english()->createOne(['default' => true]);
+    $french = Language::factory()->french()->createOne(['default' => false]);
+    Site::factory()->language($french)->withTranslations($french)->createOne(['default' => true]);
+    $site = Site::factory()->language($english)->withTranslations([$english, $french])->createOne(['default' => false]);
+    Layout::factory()->createOne(['default' => true, 'site_id' => null]);
+    $type = Blueprint::factory()->page()->default()->createOne();
+    $home = Blueprint::factory()->page()->createOne(['admin' => ['without_parent_page' => true]]);
+    $parent = Page::factory()->site($site)->type($type)->withTranslations($english)->createOne(['name' => 'Services']);
+    $binned = Page::factory()->site($site)->type($type)->withTranslations($english)->createOne();
+    $binned->delete();
+
+    $list = Livewire::test(ListPages::class)
+        ->assertTableActionVisible('addSubPage', $parent)
+        // Drawn in the row, too: a row draws a copy of the action, which the line above does not see.
+        ->assertSeeText('Add sub-page')
+        ->mountTableAction('addSubPage', $parent)
+        ->assertMountedActionModalSee(__('capell-admin::heading.add_sub_page', ['page' => 'Services']))
+        ->assertSchemaStateSet(['site_id' => $site->id, 'language_id' => $english->id, 'blueprint_id' => $type->id]);
+    $fields = $list->instance()->getSchema('mountedActionSchema0')?->getFlatFields(withHidden: true) ?? [];
+    expect($fields['blueprint_id']->getOptions())->not->toHaveKey($home->id)
+        ->and($fields['language_id']->getOptions())->toBe([$english->id => $english->name])
+        ->and($fields['site_id']->isVisible())->toBeFalse();
+
+    $list->fillForm(['name' => 'Repairs'])->callMountedTableAction()->assertHasNoFormErrors();
+    $page = Page::query()->where('name', 'Repairs')->sole();
+    $list->assertRedirect(GetEditPageResourceUrlAction::run($page));
+
+    expect($page->parent_id)->toBe($parent->id)->and($page->site_id)->toBe($site->id);
+
+    Livewire::test(ListPages::class)->filterTable('trashed', true)->assertTableActionHidden('addSubPage', $binned);
+});
+
 it('lets an installed package add a New page choice and act on the created page', function (): void {
     Blueprint::factory()->page()->default()->createOne();
     Site::factory()->withTranslations()->createOne(['default' => true]);
@@ -535,14 +568,15 @@ it('groups related page record actions', function (): void {
 
     $recordActions = $component->instance()->getTable()->getRecordActions();
 
-    expect($recordActions[0]->getName())->toBe('edit')
-        ->and($recordActions[1])->toBeInstanceOf(ActionGroup::class);
+    expect($recordActions[0]->getName())->toBe('restore')
+        ->and($recordActions[1]->getName())->toBe('edit')
+        ->and($recordActions[2])->toBeInstanceOf(ActionGroup::class);
 
-    assert($recordActions[1] instanceof ActionGroup);
+    assert($recordActions[2] instanceof ActionGroup);
 
-    expect(array_keys($recordActions[1]->getFlatActions()))
+    expect(array_keys($recordActions[2]->getFlatActions()))
         ->toContain(VisitUrlAction::getDefaultName(), 'edit-layout', 'edit-blueprint')
-        ->and(array_keys($recordActions[1]->getFlatActions()))->not->toContain('edit');
+        ->and(array_keys($recordActions[2]->getFlatActions()))->not->toContain('edit');
 
     expect($page->refresh()->name)->toBe($pageName)
         ->and($page->blueprint->refresh()->name)->toBe($blueprintName);
@@ -873,3 +907,21 @@ it('hides the URL line under each page title when the admin setting turns it off
 
     expect($summaryText())->toContain('Welcome page')->not->toContain('/welcome-line');
 });
+
+it('sorts pages by the name of their parent', function (string $direction, array $order): void {
+    $site = Site::factory()->createOne();
+    $beta = Page::factory()->site($site)->createOne(['name' => 'Beta']);
+    $alpha = Page::factory()->site($site)->createOne(['name' => 'Alpha']);
+    $children = [
+        'under Beta' => Page::factory()->site($site)->createOne(['name' => 'One', 'parent_id' => $beta->getKey()]),
+        'under Alpha' => Page::factory()->site($site)->createOne(['name' => 'Two', 'parent_id' => $alpha->getKey()]),
+    ];
+
+    Livewire::test(ListPages::class)
+        ->toggleAllTableColumns()
+        ->sortTable('parent.name', $direction)
+        ->assertCanSeeTableRecords(array_map(static fn (string $child): Page => $children[$child], $order), inOrder: true);
+})->with([
+    'A to Z' => ['asc', ['under Alpha', 'under Beta']],
+    'Z to A' => ['desc', ['under Beta', 'under Alpha']],
+]);

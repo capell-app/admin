@@ -16,11 +16,14 @@ use Capell\Admin\Filament\Concerns\HasConfigurableFormActionPosition;
 use Capell\Admin\Filament\Concerns\HasCreateActionOnEditPage;
 use Capell\Admin\Filament\Concerns\HasExtensibleRecordHeading;
 use Capell\Admin\Filament\Concerns\HasPrimaryHeaderAction;
+use Capell\Admin\Filament\Concerns\SavesAllOrNothing;
 use Capell\Admin\Filament\Concerns\Validate\LayoutValidation;
 use Capell\Admin\Filament\Contracts\ValidatesDelete;
 use Capell\Admin\Filament\Resources\Layouts\LayoutResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
 use Capell\Admin\Support\Layouts\LayoutCardData;
+use Capell\Admin\Support\Media\RestoredPhotosMessage;
+use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
 use Capell\Core\Actions\ContentGraph\ReconcileContentImpactAction;
 use Capell\Core\Data\EditorImpact\EditorImpactPreviewData;
 use Capell\Core\Facades\CapellCore;
@@ -45,6 +48,7 @@ class EditLayout extends EditRecord implements ValidatesDelete
     use HasExtensibleRecordHeading;
     use HasPrimaryHeaderAction;
     use LayoutValidation;
+    use SavesAllOrNothing;
 
     #[Locked]
     public ?string $impactPlanFingerprint = null;
@@ -85,15 +89,15 @@ class EditLayout extends EditRecord implements ValidatesDelete
         );
     }
 
+    /** Only what somebody has to act on: a layout that is switched off, or that no page uses. The Pages tab has the pages. */
     #[Override]
     public function getSubheading(): string|Htmlable|null
     {
-        $card = LayoutCardData::fromLayout($this->record);
+        $states = LayoutCardData::fromLayout($this->record)->states();
 
-        return new HtmlString(view('capell-admin::components.record-state-summary', [
-            'states' => $card->states(),
-            'relationships' => $card->relationships(),
-        ])->render());
+        return $states === []
+            ? null
+            : new HtmlString(view('capell-admin::components.record-state-summary', ['states' => $states])->render());
     }
 
     protected function afterSave(): void
@@ -129,14 +133,16 @@ class EditLayout extends EditRecord implements ValidatesDelete
     protected function getBaseHeaderActions(): array
     {
         return [
-            RestoreAction::make(),
+            RestoreAction::make()
+                ->successNotification(RestoredPhotosMessage::addTo(...)),
             DeleteAction::make()
                 ->before(function (self $livewire, DeleteAction $action, Layout $record): void {
                     if (! $livewire->validateDelete($record)) {
                         $livewire->dispatch('delete-action-halted');
                         $action->halt();
                     }
-                }),
+                })
+                ->successNotification(DeletedRecordsMessage::afterOne(...)),
             ForceDeleteAction::make(),
             ActionGroup::make([
                 CreateAction::make()

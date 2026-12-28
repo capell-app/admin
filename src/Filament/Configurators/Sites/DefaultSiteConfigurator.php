@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\Configurators\Sites;
 
+use Capell\Admin\Actions\Dashboard\ResolveDashboardSiteTimezoneAction;
 use Capell\Admin\Contracts\ConfiguratorInterface;
 use Capell\Admin\Contracts\ConfiguratorTypeEnumInterface;
 use Capell\Admin\Contracts\Extenders\SiteSchemaExtender;
@@ -17,6 +18,7 @@ use Capell\Admin\Filament\Components\Forms\PageSelect;
 use Capell\Admin\Filament\Components\Forms\Site\DefaultPagesCheckboxList;
 use Capell\Admin\Filament\Components\Forms\Site\DomainsRepeater;
 use Capell\Admin\Filament\Components\Forms\Site\DomainsSchema;
+use Capell\Admin\Filament\Components\Forms\Site\FooterLineInput;
 use Capell\Admin\Filament\Components\Forms\Site\LanguageSelect;
 use Capell\Admin\Filament\Components\Forms\Site\LanguagesSchema;
 use Capell\Admin\Filament\Components\Forms\Site\SettingsSchema;
@@ -32,11 +34,12 @@ use Capell\Core\Models\Language;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\CapellCoreHelper;
 use Capell\Core\Support\Packages\PackageRoleResolver;
+use DateTimeZone;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\Repeater;
-use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Component;
@@ -48,6 +51,7 @@ use Filament\Schemas\Components\Wizard;
 use Filament\Schemas\Components\Wizard\Step;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\GridDirection;
+use Filament\Support\Facades\FilamentTimezone;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -138,6 +142,7 @@ class DefaultSiteConfigurator implements ConfiguratorInterface
                 $schema,
                 components: [
                     LanguageSelect::make('language_id'),
+                    $this->makeTimeZone(),
                     $this->makeRequiredTranslations(),
                 ],
             ));
@@ -227,7 +232,9 @@ class DefaultSiteConfigurator implements ConfiguratorInterface
                     TextInput::make('label')
                         ->label(__('capell-admin::form.label'))
                         ->helperText(__('capell-admin::generic.alternate_name')),
-                ]),
+                    FooterLineInput::make(),
+                ])
+                ->columnSpanFull(),
         ];
 
         return [
@@ -289,11 +296,6 @@ class DefaultSiteConfigurator implements ConfiguratorInterface
             PageSelect::make('contact_page_id')
                 ->label(__('capell-admin::form.contact_page'))
                 ->helperText(__('capell-admin::generic.contact_page_info')),
-            Textarea::make('footer_content')
-                ->label(__('capell-admin::form.footer_copy'))
-                ->helperText(__('capell-admin::generic.footer_copy_info'))
-                ->rows(3)
-                ->columnSpanFull(),
         ];
 
         return Section::make(__('capell-admin::generic.contact'))
@@ -329,6 +331,21 @@ class DefaultSiteConfigurator implements ConfiguratorInterface
                     ->visible(static fn (): bool => ! self::siteSocialFieldsOwnedByPackage())
                     ->columnSpanFull(),
             ]);
+    }
+
+    /** Left empty, the site keeps following the configuration and the admin. */
+    private function makeTimeZone(): Select
+    {
+        $zones = DateTimeZone::listIdentifiers();
+
+        return Select::make('admin.timezone')
+            ->label(__('capell-admin::form.site_timezone'))
+            ->helperText(__('capell-admin::form.site_timezone_helper'))
+            ->placeholder(fn (?Site $record): string => __('capell-admin::form.site_timezone_placeholder', [
+                'zone' => $record instanceof Site ? resolve(ResolveDashboardSiteTimezoneAction::class)->withoutChoice($record) : FilamentTimezone::get(),
+            ]))
+            ->options(array_combine($zones, str_replace('_', ' ', $zones)))
+            ->searchable();
     }
 
     private function makeRequiredTranslations(): CheckboxList

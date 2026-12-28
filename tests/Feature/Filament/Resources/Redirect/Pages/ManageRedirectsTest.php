@@ -10,9 +10,11 @@ use Capell\Admin\Settings\AdminSettings;
 use Capell\Admin\Tests\Fixtures\ListKit\RenderedListKitTiles;
 use Capell\Core\Enums\RedirectStatusCodeEnum;
 use Capell\Core\Enums\UrlTypeEnum;
+use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
+use Capell\Core\Models\RedirectHealthSnapshot;
 use Capell\Core\Models\RedirectHitDay;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
@@ -27,6 +29,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
 
 uses(CreatesAdminUser::class)
     ->group('redirect');
@@ -49,10 +52,12 @@ it('hides redirect import and export actions from users without those permission
 });
 
 it('shows redirect import and export actions to users with the matching permissions', function (): void {
+    Permission::findOrCreate('Delete:PageUrl', 'web');
     test()->actingAs(test()->createUserWithPermission([
         'ViewAny:PageUrl',
         'Import:PageUrl',
         'Export:PageUrl',
+        'Delete:PageUrl',
     ]));
 
     Livewire::test(ManageRedirects::class)
@@ -407,3 +412,69 @@ it('charts the last 30 days of redirect hits with empty days as zero, counting o
         ->assertSeeText(__('capell-admin::redirects.hits_chart_heading'))
         ->assertSeeHtml(json_encode($hits, JSON_THROW_ON_ERROR));
 });
+
+it('saves the language opened from a redirect row', function (): void {
+    test()->actingAsAdmin();
+    $site = Site::factory()->withTranslations()->createOne();
+    $redirect = PageUrl::factory()->site($site)->manualRedirect()->createOne(['language_id' => $site->language_id]);
+
+    Livewire::test(ManageRedirects::class)
+        ->callTableAction('edit-language', $redirect, ['name' => 'Renamed language'])
+        ->assertHasNoTableActionErrors();
+
+    expect($site->language->refresh()->name)->toBe('Renamed language');
+});
+
+it('says whether a redirect leads to another redirect, and names the page it leads to', function (?bool $hasChain, string $words): void {
+    test()->actingAsAdmin();
+
+    $page = Page::factory()->createOne(['name' => 'Redirect target page']);
+    $redirect = PageUrl::factory()->site($page->site)->page($page)->redirect()->createOne();
+
+    if ($hasChain !== null) {
+        RedirectHealthSnapshot::query()->create([
+            'page_url_id' => $redirect->id,
+            'source_url' => '/old',
+            'has_chain' => $hasChain,
+            'has_loop' => false,
+            'warning_count' => (int) $hasChain,
+            'error_count' => 0,
+        ]);
+    }
+
+    Livewire::test(ManageRedirects::class)
+        ->assertTableColumnStateSet('chain_warning', __($words), record: $redirect)
+        ->assertTableColumnHasDescription('target_url', 'Redirect target page', record: $redirect);
+})->with([
+    'a chain' => [true, 'capell-admin::table.chain_warning_detected'],
+    'no chain' => [false, 'capell-admin::table.chain_warning_none'],
+    'not checked yet' => [null, 'capell-admin::table.chain_warning_unknown'],
+]);
+
+it('names the page a redirect leads to only to somebody who may see that page', function (array $permissions, bool $isRestricted, bool $isNamed): void {
+    $type = Blueprint::factory()->page()->createOne();
+
+    if ($isRestricted) {
+        $type->syncRoleRestrictions([(int) Role::findOrCreate('chefs', 'web')->getKey()]);
+    }
+
+    $page = Page::factory()->type($type)->createOne(['name' => 'Secret recipe']);
+    $redirect = PageUrl::factory()->site($page->site)->page($page)->redirect()->createOne();
+
+    foreach ($permissions as $permission) {
+        Permission::findOrCreate($permission, 'web');
+    }
+
+    $viewer = test()->createUserWithPermission($permissions);
+    $viewer->assignedSiteIds = collect([(int) $page->site_id]);
+
+    test()->actingAs($viewer);
+
+    $list = Livewire::test(ManageRedirects::class)->assertCanSeeTableRecords([$redirect]);
+
+    $isNamed ? $list->assertSee('Secret recipe') : $list->assertDontSee('Secret recipe');
+})->with([
+    'may see pages' => [['ViewAny:PageUrl', 'ViewAny:Page'], false, true],
+    'may not see pages' => [['ViewAny:PageUrl'], false, false],
+    'may see pages, but not this type' => [['ViewAny:PageUrl', 'ViewAny:Page'], true, false],
+]);

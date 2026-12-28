@@ -27,6 +27,23 @@ final class SiteHealthReportData extends Data
     }
 
     /**
+     * Counts across every check, for Site health and for the dashboard's Health card.
+     *
+     * @return array{failing: int, warnings: int, notes: int, passing: int}
+     */
+    public function counts(): array
+    {
+        $checks = collect($this->sections())->flatMap(fn (DiagnosticSectionData $section): array => $section->checks);
+
+        return [
+            'failing' => $checks->filter(fn (DiagnosticCheckData $check): bool => $check->fails())->count(),
+            'warnings' => $checks->filter(fn (DiagnosticCheckData $check): bool => $check->needsAttention())->count(),
+            'notes' => $checks->filter(fn (DiagnosticCheckData $check): bool => $check->isNote())->count(),
+            'passing' => $checks->filter(fn (DiagnosticCheckData $check): bool => $check->passes())->count(),
+        ];
+    }
+
+    /**
      * @return list<DiagnosticSectionData>
      */
     public function sections(): array

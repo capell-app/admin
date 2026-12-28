@@ -122,6 +122,8 @@ class SettingsSchema
             ->label(__('capell-admin::form.order'))
             ->numeric()
             ->minValue(0)
+            // The most every supported database keeps in this column.
+            ->maxValue(2147483647)
             ->step(1);
     }
 
@@ -133,7 +135,6 @@ class SettingsSchema
         return ParentSelect::make('parent_id')
             ->label(__('capell-admin::form.parent_page'))
             ->reactive()
-            ->withHintEditAction()
             ->setupRelation('parent', $schema)
             ->pageGroup($modifyParentQueryUsing instanceof Closure ? $modifyParentQueryUsing : $pageGroup);
     }

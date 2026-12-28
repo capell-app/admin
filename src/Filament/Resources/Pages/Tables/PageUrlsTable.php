@@ -11,6 +11,7 @@ use Capell\Admin\Filament\Components\Tables\Columns\LanguageColumn;
 use Capell\Admin\Filament\Contracts\TableConfigurator;
 use Capell\Admin\Filament\Resources\Pages\RelationManagers\UrlsRelationManager;
 use Capell\Admin\Support\Enums\EnumPresentationRegistry;
+use Capell\Admin\Support\Pages\VisitorAccess;
 use Capell\Admin\Support\PageUrlPresenter;
 use Capell\Core\Enums\UrlTypeEnum;
 use Capell\Core\Models\PageUrl;
@@ -22,6 +23,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use Illuminate\Support\HtmlString;
 use Override;
 
 class PageUrlsTable implements TableConfigurator
@@ -49,12 +51,17 @@ class PageUrlsTable implements TableConfigurator
                     ->label(__('capell-admin::table.url'))
                     ->sortable()
                     ->size('sm')
-                    ->color('primary')
-                    ->url(fn (PageUrl $record): ?string => PageUrlPresenter::fullUrl($record), shouldOpenInNewTab: true)
+                    ->color(fn (PageUrl $record, UrlsRelationManager $livewire): ?string => VisitorAccess::canOpen($livewire->ownerRecord, $record) ? 'primary' : null)
+                    ->url(
+                        fn (PageUrl $record, UrlsRelationManager $livewire): ?string => VisitorAccess::canOpen($livewire->ownerRecord, $record) ? PageUrlPresenter::fullUrl($record) : null,
+                        shouldOpenInNewTab: true,
+                    )
                     ->getStateUsing(fn (PageUrl $record): string => PageUrlPresenter::displayUrl($record)),
                 LanguageColumn::make('language'),
                 IconColumn::make('type')
                     ->label(__('capell-admin::table.type'))
+                    // The cell is a button that opens the address, so an address without a type needs words too.
+                    ->placeholder(new HtmlString('<span class="fi-sr-only">' . e(__('capell-admin::generic.default')) . '</span>'))
                     ->tooltip(fn (PageUrl $url): ?string => $url->type === null ? null : resolve(EnumPresentationRegistry::class)->label($url->type))
                     ->sortable(),
             ])

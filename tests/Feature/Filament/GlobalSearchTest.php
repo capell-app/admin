@@ -15,6 +15,8 @@ use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Pages\ListPages;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Tests\Fixtures\Autoload\ThrowingPackageSettingsPage;
+use Capell\Admin\Tests\Fixtures\Models\FlatPage;
+use Capell\Admin\Tests\Fixtures\Resources\FlatPageResource;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Page;
@@ -381,14 +383,20 @@ it('shows settings and actions in the search box', function (): void {
         ->assertSee('New page');
 });
 
-it('never writes while searching, even when the invitation roles do not exist yet', function (): void {
-    // Catches: looking up who may be invited creating the default roles on every keystroke.
+it('offers an invitation when the site has a default role to give, and never writes while searching', function (): void {
+    // Catches: looking up who may be invited creating the default roles on every keystroke, and offering
+    // an invitation that the Users list, which asks the same question, does not show.
     $roleClass = resolve(PermissionRegistrar::class)->getRoleClass();
     $presetRoles = array_map(fn (RolePreset $preset): string => $preset->roleName(), RolePreset::cases());
     $roleClass::query()->whereIn('name', $presetRoles)->delete();
 
-    expect(adminSearchGroup('invite', 'Actions'))->toHaveKey('Invite someone')
+    expect(adminSearchGroup('invite', 'Actions'))->not->toHaveKey('Invite someone')
         ->and($roleClass::query()->whereIn('name', $presetRoles)->count())->toBe(0);
+
+    $roleClass::findOrCreate(RolePreset::Editor->roleName(), 'web');
+
+    expect(adminSearchGroup('invite', 'Actions'))->toHaveKey('Invite someone')
+        ->and($roleClass::query()->whereIn('name', $presetRoles)->count())->toBe(1);
 });
 
 it('drops a package settings page that fails instead of breaking the search box', function (): void {
@@ -401,4 +409,19 @@ it('drops a package settings page that fails instead of breaking the search box'
         ->set('search', 'general')
         ->assertOk()
         ->assertSee('General');
+});
+
+it('finds a package page that has no parent or children, beside the ordinary pages', function (): void {
+    // An event is one: the search asked it for its children and stopped with a server error for every search.
+    $site = Site::factory()->createOne(['name' => 'Farm shop', 'default' => false]);
+    $page = Page::factory()->site($site)->withTranslations()->createOne(['name' => 'Harvest supper']);
+
+    $found = FlatPageResource::getGlobalSearchEloquentQuery()->whereKey($page->getKey())->sole();
+    assert($found instanceof FlatPage);
+    $details = collect(FlatPageResource::getGlobalSearchResultDetails($found))
+        ->map(fn (Htmlable|string $detail): string => $detail instanceof Htmlable ? $detail->toHtml() : $detail)
+        ->implode(' ');
+
+    expect($details)->toContain('Farm shop')
+        ->and($details)->not->toContain('Child');
 });

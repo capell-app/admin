@@ -16,8 +16,46 @@ const CONTENT_LOCK_CONTROL_SELECTOR = [
 // One failed check is often a blip, so the editor only stops for the second in a row.
 const FAILED_CHECKS_BEFORE_LOCK = 2
 
+// The form without what is no change of the person's: empty settings the text editors fill in, the
+// open tab, and the times the page and its languages were last saved. The order of blocks and
+// files counts, the order of the settings of one block does not. The page editor compares its form in the same
+// way before it autosaves (page-editor-autosave.blade.php, EditPage::contentOf).
+function contentOf(value, path = []) {
+    if (value === null || typeof value !== 'object') return value ?? null
+    if (Array.isArray(value))
+        return value
+            .map((item, index) => contentOf(item, [...path, index]))
+            .filter((item) => item !== null)
+
+    const isSavedAt = (key) =>
+        key === 'updated_at' &&
+        (path.length === 0 || (path.length === 2 && path[0] === 'translations'))
+    // Blocks, rows and files are kept under a key each, in their order.
+    const isList = Object.entries(value).every(
+        ([key, item]) =>
+            (item !== null && typeof item === 'object') ||
+            /^[0-9a-f-]{36}$/i.test(key),
+    )
+    const keys = isList ? Object.keys(value) : Object.keys(value).sort()
+    const kept = {}
+    for (const key of keys) {
+        if (key === 'activeTab' || key.endsWith('_choosing') || isSavedAt(key))
+            continue
+        const item = contentOf(value[key], [...path, key])
+        if (item !== null) kept[key] = item
+    }
+    if (['doc', 'paragraph'].includes(value.type) && !kept.content?.length)
+        return null
+    if (kept.attrs && Object.keys(kept.attrs).length === 0) delete kept.attrs
+
+    return Object.keys(kept).length > 0 ? kept : []
+}
+
 export default function capellContentLockHeartbeat(config) {
     return {
+        // Raise this, and the number content-lock-heartbeat.blade.php asks for, when the notices there
+        // read something new from this script. A page with an older script then asks for a reload.
+        noticeVersion: 2,
         heartbeatUrl: config.heartbeatUrl ?? '',
         releaseUrl: config.releaseUrl ?? '',
         logoutUrl: config.logoutUrl ?? '',
@@ -26,6 +64,10 @@ export default function capellContentLockHeartbeat(config) {
         localDraftStorageKey: config.storageKey ?? '',
         localDraftSession: config.localDraftSession ?? '',
         localDraftRestoreConfirm: config.localDraftRestoreConfirm ?? '',
+        // The page's draft has a colleague's words in it, so the question comes also when nothing was typed here yet.
+        localDraftRestoreAlwaysAsks: Boolean(
+            config.localDraftRestoreAlwaysAsks,
+        ),
         localDraftDiscardConfirm: config.localDraftDiscardConfirm ?? '',
         localDraftUnavailableMessage: config.localDraftUnavailableMessage ?? '',
         localDraftUnavailable: false,
@@ -35,11 +77,13 @@ export default function capellContentLockHeartbeat(config) {
         offersOwnCopy: Boolean(config.offersOwnCopy),
         pageVersion: config.pageVersion ?? null,
         localDraftOlderMessage: config.localDraftOlderMessage ?? '',
+        localDraftOwnOlderMessage: config.localDraftOwnOlderMessage ?? '',
         autosavedHash: null,
         restoredDraft: false,
         notSavedTemplate: config.notSavedMessage ?? '',
         notSavedHelp: config.notSavedHelp ?? '',
         newerSaveTemplate: config.newerSaveMessage ?? '',
+        newerOwnSaveTemplate: config.newerOwnSaveMessage ?? '',
         newerSaveHelp: config.newerSaveHelp ?? '',
         reloadLabel: config.reloadLabel ?? '',
         copyTextLabel: config.copyTextLabel ?? '',
@@ -80,6 +124,7 @@ export default function capellContentLockHeartbeat(config) {
         permissionBlocked: false,
         heartbeatUnavailable: false,
         failedChecks: 0,
+        pageGone: false,
         signedOut: false,
         readOnly: Boolean(config.initialConflict),
         canRequestTakeover: Boolean(config.initialConflict),
@@ -129,8 +174,20 @@ export default function capellContentLockHeartbeat(config) {
                     const autosavedAt = this.$wire.autosavedAt
                     const hash = this.dataHash()
                     succeed(() => {
-                        if (this.$wire.autosavedAt !== autosavedAt)
-                            this.markAutosaved(hash)
+                        const { isFormKept } = this.$wire
+                        // The page editor's server says whether it holds its form as it stands. An editor
+                        // that does not say so only shows when it last kept something.
+                        if (isFormKept === undefined) {
+                            if (this.$wire.autosavedAt !== autosavedAt)
+                                this.markAutosaved(hash)
+                        } else if (isFormKept)
+                            this.markAutosaved(
+                                this.dataHash(
+                                    this.clone(
+                                        this.$wire.__instance.canonical.data,
+                                    ),
+                                ),
+                            )
                         this.queueLocalDraft()
                         this.heartbeat()
                     })
@@ -281,6 +338,7 @@ export default function capellContentLockHeartbeat(config) {
 
                     if (response.ok) {
                         this.clearHeartbeatState()
+                        this.startHeartbeat()
 
                         return
                     }
@@ -305,6 +363,9 @@ export default function capellContentLockHeartbeat(config) {
                     }
 
                     this.countFailedCheck()
+
+                    if (response.status === 404 && this.heartbeatUnavailable)
+                        this.handlePageGone()
                 })
                 .catch(() => {
                     if (requestId === this.heartbeatRequestId) {
@@ -330,6 +391,13 @@ export default function capellContentLockHeartbeat(config) {
             this.clearLocalDrafts('user')
             this.signedOut = true
             this.setUnavailable()
+        },
+
+        // The page was deleted. Asking again would get the same answer for ever.
+        handlePageGone() {
+            this.pageGone = true
+            window.clearInterval(this.timer)
+            this.timer = null
         },
 
         // The user may no longer edit this page: drop what was kept for it.
@@ -467,6 +535,7 @@ export default function capellContentLockHeartbeat(config) {
             const wasReadOnly = this.readOnly
             if (this.draftsCleared === 'page') this.draftsCleared = false
             this.failedChecks = 0
+            this.pageGone = false
             this.signedOut = false
             this.conflict = false
             this.permissionBlocked = false
@@ -498,7 +567,7 @@ export default function capellContentLockHeartbeat(config) {
                 this.readOnly,
             )
             this.applyInert()
-            this.form.setAttribute('aria-readonly', String(this.readOnly))
+            // A form cannot be announced as read-only: the notice above it is an alert and says why.
             // aria-disabled on the form would also disable its exempt controls for assistive technology.
             this.form.setAttribute(
                 'aria-disabled',
@@ -619,6 +688,9 @@ export default function capellContentLockHeartbeat(config) {
         },
 
         newerSaveMessage() {
+            const ownSaveAt = this.$wire?.newerOwnSaveAt
+            if (ownSaveAt)
+                return this.newerOwnSaveTemplate.replace(':time', ownSaveAt)
             const name = this.$wire?.newerSaveBy
             return name ? this.newerSaveTemplate.replace(':name', name) : ''
         },
@@ -779,6 +851,7 @@ export default function capellContentLockHeartbeat(config) {
 
         // The server now holds these words, so the browser's copy of them is not offered again.
         markAutosaved(hash) {
+            if (this.autosavedHash === hash && !this.restoredDraft) return
             this.autosavedHash = hash
             if (this.dataHash() === hash) this.persistLocalDraft()
             if (this.restoredDraft) {
@@ -867,9 +940,11 @@ export default function capellContentLockHeartbeat(config) {
                     try {
                         const draft = JSON.parse(storage.getItem(key))
                         if (
-                            typeof draft?.savedAt === 'number' &&
-                            Number.isFinite(draft.savedAt) &&
-                            Date.now() - draft.savedAt > this.localDraftTtlMs
+                            this.isStored(draft) ||
+                            (typeof draft?.savedAt === 'number' &&
+                                Number.isFinite(draft.savedAt) &&
+                                Date.now() - draft.savedAt >
+                                    this.localDraftTtlMs)
                         )
                             storage.removeItem(key)
                     } catch {
@@ -878,6 +953,16 @@ export default function capellContentLockHeartbeat(config) {
                 }
                 return true
             })
+        },
+
+        // The page holds exactly these words, so there is nothing in this copy to bring back.
+        isStored(draft) {
+            return (
+                draft?.version === this.localDraftVersion &&
+                typeof draft.data === 'object' &&
+                draft.data !== null &&
+                this.dataHash(draft.data) === this.initialDataHash
+            )
         },
 
         readStoredLocalDraft() {
@@ -912,7 +997,8 @@ export default function capellContentLockHeartbeat(config) {
                         typeof draft.savedAt !== 'number' ||
                         !Number.isFinite(draft.savedAt) ||
                         draft.savedAt > Date.now() ||
-                        Date.now() - draft.savedAt > this.localDraftTtlMs
+                        Date.now() - draft.savedAt > this.localDraftTtlMs ||
+                        this.isStored(draft)
                     )
                         continue
                     candidates.push({ key, raw, draft })
@@ -926,17 +1012,25 @@ export default function capellContentLockHeartbeat(config) {
                 const { pageVersion } = candidates[0].draft
                 if (
                     typeof pageVersion === 'number' &&
-                    pageVersion !== this.pageVersionNow() &&
-                    this.localDraftOlderMessage !== ''
+                    pageVersion !== this.pageVersionNow()
                 )
                     this.localDraftAvailableMessage =
-                        this.localDraftOlderMessage
+                        this.olderCopyMessage(pageVersion) ||
+                        this.localDraftAvailableMessage
                 this.recoveredDraftKey = candidates[0].key
                 this.recoveredDraftRaw = candidates[0].raw
                 return candidates[0].draft.data
             } catch {
                 return null
             }
+        },
+
+        // Publishing the page oneself is not somebody else's save.
+        olderCopyMessage(pageVersion) {
+            return pageVersion >=
+                (this.$wire?.otherVersionOpen ?? Number.POSITIVE_INFINITY)
+                ? this.localDraftOwnOlderMessage
+                : this.localDraftOlderMessage
         },
 
         async restoreLocalDraft() {
@@ -947,7 +1041,8 @@ export default function capellContentLockHeartbeat(config) {
             )
                 return
             if (
-                this.dataHash() !== this.initialDataHash &&
+                (this.localDraftRestoreAlwaysAsks ||
+                    this.dataHash() !== this.initialDataHash) &&
                 !window.confirm(this.localDraftRestoreConfirm)
             )
                 return
@@ -966,7 +1061,11 @@ export default function capellContentLockHeartbeat(config) {
                 }
                 return
             }
-            this.$wire.$set('data', data)
+            // The page editor's server puts the copy back, so the blocks it replaces leave the screen first.
+            if (this.offersOwnCopy) {
+                // Refused, the copy is the only place these words are, so it stays and is offered again.
+                if ((await this.$wire.restoreBrowserCopy(data)) !== true) return
+            } else this.$wire.$set('data', data)
             this.restoredDraft = true
             this.$nextTick(() => {
                 this.queueLocalDraft()
@@ -1112,7 +1211,7 @@ export default function capellContentLockHeartbeat(config) {
         },
 
         dataHash(data = this.currentData()) {
-            return data === null ? null : JSON.stringify(data)
+            return data === null ? null : JSON.stringify(contentOf(data))
         },
 
         clone(data) {

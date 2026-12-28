@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
+use Capell\Admin\Tests\Support\KeptPageForms;
 use Capell\Core\EventSourcing\Models\StoredEvent;
 use Capell\Core\Models\ContentLock;
 use Capell\Core\Models\EditorScratchDraft;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageDraft;
 use Capell\Tests\Fixtures\Models\User;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Support\Facades\Auth;
@@ -73,7 +75,7 @@ it('reloads the page after a take-over, so the form starts from the latest saved
         ->assertNotified(__('capell-admin::message.content_lock_taken_over'))
         ->assertRedirect(PageResource::getUrl('edit', ['record' => $page]));
 
-    expect(EditorScratchDraft::query()->count())->toBe(0);
+    expect(PageDraft::query()->count() + EditorScratchDraft::query()->count())->toBe(0);
 });
 
 it('says who is editing when an autosave is refused, and keeps the words in the form', function (): void {
@@ -87,13 +89,13 @@ it('says who is editing when an autosave is refused, and keeps the words in the 
         ->assertSet('autosavedAt', null)
         ->assertSchemaStateSet(['name' => 'Late words']);
 
-    expect(EditorScratchDraft::query()->count())->toBe(0);
+    expect(PageDraft::query()->count() + EditorScratchDraft::query()->count())->toBe(0);
 
     samLeaves();
 
     $editor->call('autosave')->assertSet('notSavedBecauseOf', null);
 
-    expect(EditorScratchDraft::query()->sole()->payload['name'])->toBe('Late words');
+    expect(KeptPageForms::sole()['name'])->toBe('Late words');
 });
 
 it('says a refused save was not saved and who is editing', function (): void {
@@ -121,9 +123,9 @@ it('never puts late words over what the new editor saved, even after they leave'
         ->assertSchemaStateSet(['name' => 'Late words']);
 
     expect($page->refresh()->name)->toBe('Saved by Sam')
-        ->and(EditorScratchDraft::query()->sole()->payload['name'])->toBe('Late words');
+        ->and(KeptPageForms::sole()['name'])->toBe('Late words');
 
-    takeOverEditor($page)->assertSet('defaultAction', 'resolveStaleAutosave');
+    KeptPageForms::reopen(EditPage::class, $page)->assertNotified(__('capell-admin::scratch_drafts.restored_older'))->assertSet('data.name', 'Late words');
 })->with(['save', 'saveAndPublish', 'saveFormOnly', 'saveAsDraft']);
 
 it('refuses Publish, and offers the late words to copy, after the new editor published and left', function (): void {
@@ -141,7 +143,7 @@ it('refuses Publish, and offers the late words to copy, after the new editor pub
     expect($page->refresh()->name)->toBe('Saved by Sam');
 });
 
-it('refuses Save version on a draft somebody else has saved since', function (): void {
+it('refuses Save draft on a page somebody else has saved since', function (): void {
     $page = takeOverPage();
     $page->update(['visible_from' => now()->addCentury()]);
 
@@ -221,10 +223,10 @@ it('keeps refused words when their author takes the page back', function (): voi
         ->callAction('take-over-content-lock')
         ->assertHasNoActionErrors();
 
-    takeOverEditor($page)->assertSchemaStateSet(['name' => 'Late words']);
+    KeptPageForms::reopen(EditPage::class, $page)->assertSet('data.name', 'Late words');
 });
 
-it('saves as usual after the same person, or nobody signed in, saved the page elsewhere', function (bool $signedIn): void {
+it('saves over a save nobody was signed in for, but not over one the same person made elsewhere', function (bool $signedIn): void {
     $page = takeOverPage();
     $editor = takeOverEditor($page);
     $first = Auth::user();
@@ -239,5 +241,6 @@ it('saves as usual after the same person, or nobody signed in, saved the page el
 
     $editor->fillForm(['name' => 'Latest words'])->call('save')->assertHasNoFormErrors();
 
-    expect($page->refresh()->name)->toBe('Latest words');
+    expect($page->refresh()->name)->toBe($signedIn ? 'Saved elsewhere' : 'Latest words')
+        ->and($editor->get('newerOwnSaveAt') !== null)->toBe($signedIn);
 })->with(['the same person' => true, 'nobody signed in' => false]);

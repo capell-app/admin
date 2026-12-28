@@ -41,13 +41,14 @@ The dashboard and the sidebar only read. A site whose home page is public counts
 live as soon as it is, before the schedule has recorded the date, and opening the
 admin never writes it. Nothing is recorded while a first install is still running.
 
-A site nobody has set up opens guided setup instead of the dashboard, for people who may
-edit it. Set `capell-admin.dashboard.guided_setup.redirect` (environment variable
+A site nobody has set up opens guided setup instead of the dashboard, on sign-in too, for
+people who may edit it. Set `capell-admin.dashboard.guided_setup.redirect` (environment variable
 `CAPELL_GUIDED_SETUP_REDIRECT`) to `false` for provisioned sites that should open on the
 dashboard. Guided setup keeps its state in the site's meta under `guided_setup`, beside
 `first_run.published_at`. The checklist's "Set up your site" task ticks when guided setup
 is finished or a site spec has been imported into the site; skipping guided setup does not
-tick it. Opening the dashboard sends at most one redirect: restoring a hidden checklist
+tick it, and a site still called "Capell", the name an install uses until you choose one,
+stays open. Opening the dashboard sends at most one redirect: restoring a hidden checklist
 with `?getting-started` comes first, and guided setup follows on the next visit.
 
 A first install without sample content marks each site it made under
@@ -83,7 +84,7 @@ picks it from **Add widget**; their choice is saved for them alone, and **Reset 
 default** clears it. The Filament account and information cards are not shown on
 the dashboard; signing out stays in the account menu.
 
-Dashboard tools needs the `View:DashboardToolsPage` permission, which the admin
+Charts and figures needs the `View:DashboardToolsPage` permission, which the admin
 role has by default and editors do not. The analytics dashboard shows the visit
 panels with their own site, language and period filters.
 
@@ -102,7 +103,8 @@ page, and returns `FirstRunTaskData` items. Work out `complete` from data the in
 already holds so the task ticks itself, and pass a `url` only when the actor may open
 it. Contributed tasks appear after the built-in tasks and before **Publish your
 site**. A key that is already in use is skipped, and a contributor that throws is
-reported and left out, so the checklist always renders. `tasks()` runs on every dashboard render while a site is being
+reported and left out, so the checklist always renders. A task with the key `headline`
+takes the place of **Make the homepage yours** in the list. `tasks()` runs on every dashboard render while a site is being
 set up, so keep it to a few indexed queries for that site: no remote calls and no
 scans across sites.
 
@@ -145,7 +147,7 @@ Each bucket maps to an admin surface:
 | Dashboard enum                   | Surface                                               |
 | -------------------------------- | ----------------------------------------------------- |
 | `DashboardEnum::Main`            | Installed admin dashboard at `/admin`.                |
-| `DashboardEnum::MarketingStudio` | Marketing widgets available in Dashboard tools.       |
+| `DashboardEnum::MarketingStudio` | Marketing widgets available in Charts and figures.    |
 | `DashboardEnum::Extensions`      | Extensions dashboard at `/admin/extensions`.          |
 | `DashboardEnum::SystemHealth`    | Reserved for system-health dashboard integrations.    |
 | `DashboardEnum::NotInstalled`    | Setup/empty state before Admin has an installed site. |

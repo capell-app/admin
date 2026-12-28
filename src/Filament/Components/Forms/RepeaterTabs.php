@@ -6,10 +6,13 @@ namespace Capell\Admin\Filament\Components\Forms;
 
 use Capell\Admin\Actions\TranslateTextAction;
 use Capell\Admin\Enums\TranslationTabsOrientation;
+use Capell\Admin\Filament\Components\Forms\Editor\RichEditor;
+use Capell\Admin\Support\Editor\StoredHtml\StoredHtmlDocument;
+use Capell\Admin\Support\Filament\RenderedStateBindings;
+use Capell\Admin\Support\Pages\AutomaticPageAddress;
 use Capell\Core\Models\Language;
 use Closure;
 use Filament\Actions\Action;
-use Filament\Forms\Components\Field;
 use Filament\Forms\Components\Repeater;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\Concerns\CanBeCompact;
@@ -19,7 +22,6 @@ use Filament\Support\Concerns\CanBeContained;
 use Filament\Support\Concerns\HasExtraAlpineAttributes;
 use Filament\Support\Enums\Size;
 use Illuminate\Contracts\Support\Htmlable;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Override;
 use RuntimeException;
@@ -78,7 +80,7 @@ class RepeaterTabs extends Repeater
         // A shared-state projection can reload rows without another editor's empty field paths.
         // Complete only missing bindings; stored metadata and existing form values stay intact.
         foreach ($items as $item) {
-            $this->completeRenderedItemState($item);
+            RenderedStateBindings::complete($item);
         }
 
         return $items;
@@ -175,6 +177,22 @@ class RepeaterTabs extends Repeater
         ];
     }
 
+    /** A button beside the notice of one tab, for what that notice asks for. */
+    public function getTabAction(string|int $itemKey): ?Action
+    {
+        return null;
+    }
+
+    /**
+     * Tabs that are expected and not there yet, offered under the others.
+     *
+     * @return array<array-key, array<string, mixed>>
+     */
+    public function getMissingItems(): array
+    {
+        return [];
+    }
+
     /**
      * @param  array<string, mixed>  $arguments
      * @return array<string, mixed>
@@ -208,6 +226,17 @@ class RepeaterTabs extends Repeater
         return [
             'language_id' => (int) $languageId,
         ];
+    }
+
+    /**
+     * What a new tab starts with besides its language.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public function withStartingValues(array $data): array
+    {
+        return $data;
     }
 
     public function getParentComponent(): ?Component
@@ -295,7 +324,7 @@ class RepeaterTabs extends Repeater
             ->groupedIcon(fn (array $arguments): string => $arguments['icon'] ?? 'heroicon-s-plus')
             ->size(Size::Small)
             ->action(function (RepeaterTabs $component, array $arguments): void {
-                $data = $component->resolveAddActionData($arguments);
+                $data = $component->withStartingValues($component->resolveAddActionData($arguments));
 
                 $state = (array) $component->getState();
 
@@ -322,6 +351,7 @@ class RepeaterTabs extends Repeater
 
                 if ($data !== []) {
                     $childContainer->fill($data);
+                    $component->writeGivenText($childContainer, $arguments);
                 }
 
                 $component->collapsed(false, shouldMakeComponentCollapsible: false);
@@ -361,9 +391,9 @@ class RepeaterTabs extends Repeater
                 $livewire = $component->getLivewire();
 
                 foreach ($languages as $language) {
-                    $data = [
+                    $data = $component->withStartingValues([
                         'language_id' => $language['id'],
-                    ];
+                    ]);
 
                     if ($component->callBeforeAddAction($state, $data) === false) {
                         return;
@@ -706,7 +736,7 @@ class RepeaterTabs extends Repeater
                     }
 
                     if ((! isset($data['meta']['slug']) || blank($data['meta']['slug'])) && isset($data['title']) && $data['title'] !== '') {
-                        $data['meta']['slug'] = Str::slug($data['title']);
+                        $data['meta']['slug'] = AutomaticPageAddress::make([$data['title'], $currentData['title'] ?? null], $language->id);
                     }
 
                     $state[$uuid] = $data;
@@ -771,26 +801,23 @@ class RepeaterTabs extends Repeater
         return $this->afterStateHydrated;
     }
 
-    private function completeRenderedItemState(Schema $schema): void
+    /**
+     * What an action is asked to add says which tab to make. Text that comes with it was not loaded from the
+     * store, so a text box that takes it writes it by the rules of the editor.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    protected function writeGivenText(Schema $item, array $given): void
     {
-        foreach ($schema->getComponents(withActions: false) as $component) {
-            if (! $component instanceof Component) {
-                continue;
-            }
+        $notes = StoredHtmlDocument::notesIn($given);
+        $prefix = $item->getStatePath() . '.';
 
-            $statePath = $component->getStatePath();
-            if (filled($statePath) && ! Arr::has((array) $component->getLivewire(), $statePath)) {
-                $component->state(null);
-            }
+        foreach ($item->getFlatFields(withHidden: true) as $field) {
+            $name = Str::before(Str::after((string) $field->getStatePath(), $prefix), '.');
+            $document = $field instanceof RichEditor && array_key_exists($name, $given) ? $field->getRawState() : null;
 
-            // Scalar editors have no item state to traverse. A content-mode change
-            // may leave the previous Builder mounted until the schema is rebuilt.
-            if ($component instanceof Field && ! is_array($component->getRawState())) {
-                continue;
-            }
-
-            foreach ($component->getChildSchemas() as $childSchema) {
-                $this->completeRenderedItemState($childSchema);
+            if (is_array($document)) {
+                $field->rawState(StoredHtmlDocument::withOnlyNotes($document, $notes));
             }
         }
     }

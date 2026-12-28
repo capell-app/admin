@@ -51,6 +51,12 @@ return [
 
     'domain' => env('CAPELL_ADMIN_DOMAIN'),
 
+    'panel' => [
+        // A command makes the admin panels when it first needs one, which saves memory in every other command. Turn
+        // this on when an application's own panel provider sets up something its jobs or commands rely on.
+        'build_in_every_command' => env('CAPELL_ADMIN_PANEL_IN_EVERY_COMMAND', false),
+    ],
+
     'auto_clear_cache' => env('CAPELL_AUTO_CLEAR_CACHE', true),
 
     'auto_refresh_cache' => env('CAPELL_AUTO_REFRESH_CACHE', false),
@@ -212,10 +218,9 @@ return [
 
     'upgrades' => [
         'danger_threshold' => $dangerThreshold,
-        'api_enabled' => env('CAPELL_UPDATE_API_ENABLED', true),
-        'api_url' => env('CAPELL_UPDATE_API_URL', 'https://capell.app/api/updates/check'),
+        // Empty: "Look for new versions of Capell" in Settings decides, and it starts switched off.
+        'api_enabled' => env('CAPELL_UPDATE_API_ENABLED'),
         'api_timeout_seconds' => $apiTimeoutSeconds,
-        'enforce_https' => env('CAPELL_UPDATE_API_ENFORCE_HTTPS', true),
         'notifications' => [
             'enabled' => env('CAPELL_UPDATE_NOTIFICATIONS_ENABLED', true),
             'frequency' => env('CAPELL_UPDATE_NOTIFICATION_FREQUENCY', 'weekly'),
@@ -291,6 +296,8 @@ return [
         // Sidebar limits, enforced by the navigation tests with every
         // first-party package installed. Raising one is a reviewed decision.
         'max_groups' => 9,
+        // Links in the Website group; the rest are listed on the Settings screen.
+        'max_website_items' => 6,
         'max_items_per_group' => 12,
         'min_items_per_group' => 2,
     ],
@@ -299,5 +306,19 @@ return [
         // The sidebar group Capell's screens sit under in a host's panel, when the plugin is
         // added with CapellAdminPlugin::make()->embedded(). Null uses the translated "Content".
         'navigation_group' => null,
+
+        // Filament opens a screen for a model without a policy to everybody who may enter the panel.
+        // Capell keeps the host's own Users and Roles screens closed until each has a policy, unless
+        // this is false. The installer sets it to false for a new install, so the host's rules apply alone.
+        'refuse_accounts_without_policy' => env('CAPELL_REFUSE_ACCOUNTS_WITHOUT_POLICY', true),
+
+        // Extra Capell permissions for its three roles, on top of what Capell and its extensions
+        // give them. For example 'editor' => ['ViewAny:Submission', 'View:Submission'].
+        // An Administrator also gets what the other two are given here.
+        'role_permissions' => [
+            'author' => [],
+            'editor' => [],
+            'administrator' => [],
+        ],
     ],
 ];

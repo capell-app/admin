@@ -4,13 +4,12 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Support\Media;
 
-use Capell\Admin\Actions\GetMaxUploadSizeInBytes;
 use Capell\Admin\Contracts\Media\AdminMediaFieldFactory;
 use Capell\Admin\Filament\Components\Forms\SpatieMediaLibraryFileUpload;
 use Capell\Core\Contracts\Media\MediaUploadConfigurationFactory;
 use Capell\Core\Contracts\Media\MediaUploadMetadataResolver;
-use Capell\Core\Support\Media\StorableUploadRule;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
+use Throwable;
 
 /**
  * Admin-owned Filament adapter for Core's neutral media configuration.
@@ -33,14 +32,28 @@ final class AdminSpatieMediaFieldFactory implements AdminMediaFieldFactory
             ->collection($configuration->collection)
             ->responsiveImages()
             ->conversion($configuration->conversion)
-            ->panelLayout($configuration->panelLayout)
+            // The grid draws each picture a third as wide as its box. Beside a page that is too narrow for the buttons
+            // on it, and the pencil lies over the cross. One picture takes the whole width.
+            ->panelLayout(static fn (SpatieMediaLibraryFileUpload $component): string => $component->isMultiple() ? $configuration->panelLayout : 'compact')
             ->imageEditor()
             ->imageEditorMode($configuration->imageEditorMode)
             ->imageEditorAspectRatioOptions($configuration->aspectRatioOptions)
             ->disk($configuration->disk)
-            ->rule(new StorableUploadRule)
-            ->customProperties(fn (TemporaryUploadedFile $file): array => $this->metadata->resolve($file->getRealPath()))
+            ->image()
+            ->rule(new LibraryUploadRule)
+            ->customProperties($this->size(...))
             ->label(__('capell-admin::form.image'))
-            ->maxSize(GetMaxUploadSizeInBytes::run());
+            ->maxSize(LibraryUploadRule::maximumKilobytes())
+            ->helperText(__('capell-admin::media.upload_file_limit', ['limit' => LibraryUploadRule::maximumSize()]));
+    }
+
+    /** @return array<string, int> Empty for a drawing or a video: PHP cannot open those, and they save without a size. */
+    private function size(TemporaryUploadedFile $file): array
+    {
+        try {
+            return $this->metadata->resolve($file->getRealPath());
+        } catch (Throwable) {
+            return [];
+        }
     }
 }

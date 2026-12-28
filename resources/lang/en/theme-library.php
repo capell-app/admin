@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 return [
     'title' => 'Theme library',
-    'subheading' => 'Customise, preview, and apply installed themes from one workflow.',
     'sections' => [
         'installed' => 'Installed themes',
         'available' => 'Available themes',
@@ -17,7 +16,8 @@ return [
         'missing_parent' => 'Parent theme [:theme] is not registered.',
         'missing_presets' => 'Theme definition has no presets.',
         'missing_preview_image' => 'Theme definition has no preview image.',
-        'missing_assets' => 'Theme does not declare frontend assets: :assets.',
+        'missing_assets' => 'The theme package does not say where its styles are: :assets.',
+        'styles_not_built' => 'The styles of this theme are not built on this site yet.',
         'unknown_fonts' => 'Preset [:preset] uses fonts not in the font catalogue: :fonts. Choose catalogue fonts so the preset does not fall back to the default face.',
     ],
     'fixes' => [
@@ -27,11 +27,13 @@ return [
         'missing_presets' => 'Fix: add at least one preset to the presets list in the capell.json of :package.',
         'missing_preview_image' => 'Fix: set previewImage in the capell.json of :package.',
         'missing_assets' => 'Fix: declare the frontend assets in the capell.json of :package; the README that capell:make:theme generates shows the shape.',
+        'styles_not_built' => 'Fix: ask the person who looks after your site to build its styles again (npm run build).',
         'unknown_fonts' => 'Fix: replace the unknown fonts in preset [:preset] with fonts from the catalogue.',
     ],
     'labels' => [
         'active' => 'Active',
         'active_preset' => 'Active preset',
+        'default_for_new_sites' => 'For new sites',
         'diagnostics_clean' => 'Clean',
         'diagnostics_error' => 'Diagnostics error',
         'diagnostics_warning' => 'Diagnostics warning',
@@ -42,14 +44,13 @@ return [
         'available_theme' => 'Available theme',
         'sites' => 'Sites',
         'presets' => 'Presets',
-        'activation_scope' => 'Activation scope',
+        'activation_scope' => 'Where to use it',
         'preview_alt' => 'Preview of :theme theme',
         'preset_count' => ':count preset|:count presets',
     ],
     'actions' => [
         'create_preview_page' => 'Create a page for this site',
         'apply' => 'Apply theme',
-        'add_theme' => 'New theme',
         'apply_theme' => 'Apply :theme',
         'confirm_apply' => 'Apply theme',
         'create_new_theme' => 'Create custom theme',
@@ -66,8 +67,8 @@ return [
         'preview_site_unavailable' => 'Choose a site you can access.',
         'preview_page_unavailable' => 'This page is no longer available. Choose an accessible page from the selected site.',
         'preview_empty_site' => 'This site has no accessible pages to preview. Create a page in Pages if permitted, or select another site.',
-        'activation_scope' => 'Global changes the default theme for sites without an override. Selected sites changes only the chosen site records.',
-        'apply' => 'Visitors see the new design on their next visit to the sites this theme applies to. Choose where to use it below.',
+        'activation_scope' => 'Choose your sites to change what visitors see. The choice for new sites changes no site you already have.',
+        'apply' => 'Visitors see the new design on their next visit to the sites you choose below.',
         'marketplace' => 'Use the Marketplace button above to browse and install marketplace themes.',
         'preview' => 'Choose the exact site, page, and preset to preview before applying this theme.',
         'preset' => 'Choose a saved preset, then preview a site/page before applying the theme.',

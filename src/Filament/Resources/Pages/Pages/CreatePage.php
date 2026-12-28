@@ -6,15 +6,20 @@ namespace Capell\Admin\Filament\Resources\Pages\Pages;
 
 use Capell\Admin\Actions\BuildDefaultTranslationsAction;
 use Capell\Admin\Actions\Pages\ResolvePageCreationSiteAction;
+use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Actions\Pages\SavePageAuthoringAction;
 use Capell\Admin\Actions\Pages\ValidatePageAuthoringAction;
 use Capell\Admin\Data\Configurators\ConfiguratorContextData;
 use Capell\Admin\Data\Pages\PageAuthoringInputData;
 use Capell\Admin\Enums\ConfiguratorTypeEnum;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Enums\SaveButtonEnum;
+use Capell\Admin\Filament\Components\Forms\Page\TranslationsRepeater;
 use Capell\Admin\Filament\Concerns\HasConfigurableFormActionPosition;
 use Capell\Admin\Filament\Concerns\KeepsImagesInDrafts;
+use Capell\Admin\Filament\Concerns\KeepsUploadsInDrafts;
 use Capell\Admin\Filament\Concerns\RestoresRecoveredFormState;
+use Capell\Admin\Filament\Concerns\SavesAllOrNothing;
 use Capell\Admin\Filament\Contracts\HasPageResource;
 use Capell\Admin\Filament\Resources\Languages\LanguageResource;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
@@ -52,7 +57,9 @@ class CreatePage extends CreateRecord implements HasPageResource
 {
     use HasConfigurableFormActionPosition;
     use KeepsImagesInDrafts;
+    use KeepsUploadsInDrafts;
     use RestoresRecoveredFormState;
+    use SavesAllOrNothing;
 
     #[Url]
     public ?string $type = null;
@@ -69,6 +76,11 @@ class CreatePage extends CreateRecord implements HasPageResource
     #[Locked]
     public bool $creationRecoveryConflict = false;
 
+    /** A host's panel need not ask before somebody leaves with unsaved words; the page editor always does. */
+    protected ?bool $hasUnsavedDataChangesAlert = true;
+
+    protected static bool $canCreateAnother = false;
+
     protected bool $createdAsDraft = false;
 
     /** @return class-string<PageResource> */
@@ -79,21 +91,6 @@ class CreatePage extends CreateRecord implements HasPageResource
         $resource = AdminSurfaceLookup::resource(ResourceEnum::Page);
 
         return $resource;
-    }
-
-    /**
-     * Deliberately overrides the trait method rather than setting the
-     * $hasDatabaseTransactions property, so page creation is always atomic
-     * regardless of the panel default and cannot be turned off with
-     * ->databaseTransaction(false). Filament opens the transaction in
-     * CreateRecord::create() and calls afterCreate() inside it, so the whole
-     * SavePageAuthoringAction/PageSaved listener chain commits or rolls back
-     * with the pages row. Do not "fix" this into an opt-out.
-     */
-    #[Override]
-    public function hasDatabaseTransactions(): bool
-    {
-        return true;
     }
 
     public function createAsDraft(): void
@@ -159,7 +156,7 @@ class CreatePage extends CreateRecord implements HasPageResource
             $this->creationRecoverySite = $site;
         }
 
-        $data = $this->withKeptImages($this->data);
+        $data = $this->withKeptUploads($this->withKeptImages($this->data));
         $revision = resolve(PageCreationRecovery::class)->save(
             $this->recoveryUser(),
             $site,
@@ -218,7 +215,7 @@ class CreatePage extends CreateRecord implements HasPageResource
             $this->creationRecoveryConflict = false;
         }
 
-        $this->restoreRecoveredFormState($draft->payload);
+        $this->restoreRecoveredFormState($this->withUploadsBack($draft->payload, $this->data));
     }
 
     public function discardCreationRecovery(int $id, ?string $revision, string $hash): void
@@ -248,7 +245,6 @@ class CreatePage extends CreateRecord implements HasPageResource
         return [
             $this->getCreateFormAction(),
             $this->getCreateAsDraftFormAction(),
-            $this->getCreateAnotherFormAction(),
             $this->getCancelFormAction(),
         ];
     }
@@ -263,7 +259,6 @@ class CreatePage extends CreateRecord implements HasPageResource
                     $this->create();
                 }),
             $this->getCreateAsDraftFormAction(),
-            $this->getCreateAnotherFormAction(),
             $this->getCancelFormAction(),
         ];
     }
@@ -271,10 +266,8 @@ class CreatePage extends CreateRecord implements HasPageResource
     protected function getCreateAsDraftFormAction(): Action
     {
         return Action::make('createAsDraft')
-            ->label(__('capell-admin::button.save_as_draft'))
-            ->tooltip(__('capell-admin::button.save_as_draft_tooltip'))
-            ->icon('heroicon-o-document-text')
-            ->color('gray')
+            ->label(SaveButtonEnum::SaveDraft->getLabel())
+            ->color(fn (): string => $this->newPageNeedsReview() ? 'primary' : 'gray')
             ->action('createAsDraft');
     }
 
@@ -282,7 +275,7 @@ class CreatePage extends CreateRecord implements HasPageResource
     protected function getCreateFormAction(): Action
     {
         return parent::getCreateFormAction()
-            ->label(__('capell-admin::button.save_and_publish'))
+            ->label(SaveButtonEnum::Publish->getLabel())
             ->hidden(fn (): bool => $this->newPageNeedsReview());
     }
 
@@ -299,11 +292,23 @@ class CreatePage extends CreateRecord implements HasPageResource
         );
     }
 
+    /** The page form, or the editor this person chose for every page. */
+    #[Override]
+    protected function getRedirectUrl(): string
+    {
+        $page = $this->getRecord();
+        $url = $page instanceof Page && static::getResource()::canEdit($page)
+            ? resolve(ResolvePageEditorProviderAction::class)->urlAfterCreating($page)
+            : null;
+
+        return $url ?? parent::getRedirectUrl();
+    }
+
     #[Override]
     protected function getCreatedNotificationTitle(): ?string
     {
         if ($this->createdAsDraft) {
-            return __('capell-admin::message.saved_as_draft');
+            return __('capell-admin::page_saving.draft_saved');
         }
 
         return parent::getCreatedNotificationTitle();
@@ -325,15 +330,24 @@ class CreatePage extends CreateRecord implements HasPageResource
     }
 
     // Ideally wanted to do this beforeSave but the record instance is updated before then.
+    protected function beforeValidate(): void
+    {
+        if (! $this->hasEveryUpload()) {
+            $this->halt();
+        }
+    }
+
     protected function afterValidate(): void
     {
+        $data = $this->authoringData();
+
         ValidatePageAuthoringAction::run(
-            formData: is_array($this->data) ? $this->data : [],
+            formData: $data,
             operation: $this->createdAsDraft ? 'create-draft' : 'create',
         );
 
-        $parentId = $this->data['parent_id'] ?? null;
-        $translations = $this->data['translations'] ?? null;
+        $parentId = $data['parent_id'] ?? null;
+        $translations = $data['translations'] ?? null;
 
         // Check all description languages exist in parent
         if (
@@ -397,7 +411,7 @@ class CreatePage extends CreateRecord implements HasPageResource
     {
         $data = parent::mutateFormDataBeforeCreate($data);
 
-        $formData = is_array($this->data) ? $this->data : [];
+        $formData = $this->authoringData();
 
         static::getResource()::mutateFormDataBeforeCreate($data, $formData);
 
@@ -430,13 +444,23 @@ class CreatePage extends CreateRecord implements HasPageResource
 
         SavePageAuthoringAction::run(new PageAuthoringInputData(
             page: $page,
-            formData: is_array($this->data) ? $this->data : [],
+            formData: $this->authoringData(),
             notifyCache: true,
         ));
         if ($this->creationRecoverySite !== null) {
             resolve(PageCreationRecovery::class)->discardSession($this->recoveryUser(), $this->creationRecoverySite, app()->getLocale(), $this->creationRecoveryContext, $this->creationRecoveryRevision);
             $this->creationRecoveryRevision = null;
         }
+    }
+
+    /**
+     * What the page is made of: a language nobody wrote is not part of it.
+     *
+     * @return array<string, mixed>
+     */
+    private function authoringData(): array
+    {
+        return TranslationsRepeater::withoutUnwritten($this->getSchema('form'), is_array($this->data) ? $this->data : []);
     }
 
     private function recoverySiteId(): ?int

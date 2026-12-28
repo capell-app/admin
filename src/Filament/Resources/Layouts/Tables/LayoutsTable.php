@@ -7,7 +7,9 @@ namespace Capell\Admin\Filament\Resources\Layouts\Tables;
 use Capell\Admin\Actions\Layouts\BuildLayoutDeletionImpactAction;
 use Capell\Admin\Actions\ReplicateLayoutAction;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Filament\Actions\ForceDeleteAction;
 use Capell\Admin\Filament\Actions\ForceDeleteBulkAction;
+use Capell\Admin\Filament\Actions\RestoreRecordAction;
 use Capell\Admin\Filament\Components\Tables\Actions\EditAction;
 use Capell\Admin\Filament\Components\Tables\Actions\ReplicateAction;
 use Capell\Admin\Filament\Components\Tables\Columns\DateColumn;
@@ -21,6 +23,8 @@ use Capell\Admin\Filament\Resources\Layouts\Pages\ListLayouts;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Filament\Resources\Themes\Tables\ThemesTable;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
+use Capell\Admin\Support\Media\RestoredPhotosMessage;
+use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Layout;
@@ -72,6 +76,8 @@ class LayoutsTable implements TableConfigurator
             ->recordActions(static::getTableActions())
             ->toolbarActions([
                 RestoreBulkAction::make()
+                    ->successNotification(RestoredPhotosMessage::addTo(...))
+                    ->failureNotification(RestoredPhotosMessage::addTo(...))
                     ->authorizeIndividualRecords('restore'),
                 ForceDeleteBulkAction::make(),
                 DeleteBulkAction::make()
@@ -85,30 +91,35 @@ class LayoutsTable implements TableConfigurator
                                 $action->cancel();
                             }
                         });
-                    }),
+                    })
+                    ->successNotification(DeletedRecordsMessage::afterSeveral(...))
+                    ->failureNotification(DeletedRecordsMessage::afterSeveral(...)),
             ])
             ->emptyStateHeading(__('capell-admin::generic.no_layouts'));
     }
 
     /** @param Builder<Layout> $query */
-    public static function getUsesCountSelect(Builder $query, ?string $alias = null): ExpressionContract
+    public static function getUsesCountSelect(Builder $query, ?string $alias = null, bool $withTrashed = true): ExpressionContract
     {
         $baseTable = $query->getModel()->getTable();
 
         $pageVariations = CapellCore::getPageVariationModels();
 
-        $parts = array_map(function (string $pageClass) use ($baseTable): string {
+        $parts = array_map(function (string $pageClass) use ($baseTable, $withTrashed): string {
             // Instantiate to resolve table name; avoid calling static methods on unknown classes
             $pageModel = new $pageClass;
             $pageTable = $pageModel->getTable();
 
             // count rows in the page table that reference this layout id
             return sprintf(
-                'COALESCE((SELECT COUNT(*) FROM %s WHERE %s.layout_id = %s.id%s), 0)',
+                'COALESCE((SELECT COUNT(*) FROM %s WHERE %s.layout_id = %s.id%s%s), 0)',
                 DB::getTablePrefix() . $pageTable,
                 DB::getTablePrefix() . $pageTable,
                 DB::getTablePrefix() . $baseTable,
                 self::getPageSiteSqlConstraint(DB::getTablePrefix() . $pageTable),
+                ! $withTrashed && method_exists($pageModel, 'getDeletedAtColumn')
+                    ? sprintf(' AND %s.%s IS NULL', DB::getTablePrefix() . $pageTable, $pageModel->getDeletedAtColumn())
+                    : '',
             );
         }, $pageVariations);
 
@@ -152,6 +163,7 @@ class LayoutsTable implements TableConfigurator
     protected static function getTableActions(): array
     {
         return [
+            RestoreRecordAction::make(),
             EditAction::make(),
             ActionGroup::make([
                 Action::make('edit-site')
@@ -163,14 +175,13 @@ class LayoutsTable implements TableConfigurator
                     ->label(__('capell-admin::button.edit_theme'))
                     ->icon('heroicon-o-swatch')
                     ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Theme->permission('update')))
-                    ->schema(fn (Schema $schema): Schema => ThemeResource::form($schema))
-                    ->fillForm(fn (Layout $record): array => $record->theme?->attributesToArray() ?? [])
+                    ->schema(fn (Schema $schema, Layout $record): Schema => ThemeResource::form($schema->record($record->theme)))
+                    ->fillForm(fn (Layout $record): array => $record->theme instanceof Theme
+                        ? ThemesTable::editorRecordData($record->theme, $record->theme->attributesToArray())
+                        : [])
                     ->modalHeading(fn (Layout $record): string => $record->theme->name ?? '')
                     ->slideOver()
                     ->modalWidth(Width::ScreenLarge)
-                    ->mutateDataUsing(fn (array $data, Layout $record): array => $record->theme instanceof Theme
-                        ? ThemesTable::editorRecordData($record->theme, $data)
-                        : $data)
                     ->action(function (Layout $record, array $data): void {
                         $record->theme?->update($data);
                     })
@@ -185,7 +196,9 @@ class LayoutsTable implements TableConfigurator
                         if (! $livewire->validateDelete($record)) {
                             $action->cancel();
                         }
-                    }),
+                    })
+                    ->successNotification(DeletedRecordsMessage::afterOne(...)),
+                ForceDeleteAction::make(),
             ])
                 ->color('gray'),
         ];

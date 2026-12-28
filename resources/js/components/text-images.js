@@ -7,6 +7,8 @@
  * is typed after it, and a photo that is too big is refused with its size and the
  * site's limit. Text copied together with its pictures is still left to Filament.
  */
+import { tidyPastedText } from './word-paste.js'
+
 const BOX = '[data-text-images]'
 
 /** Rounded up, so a photo just over the limit never reads as the same size as it. */
@@ -88,7 +90,7 @@ export async function addPhotos(
     settings,
     upload = uploadPhoto,
 ) {
-    const { messages, refuse, tellBox, tellForm } = settings
+    const { form, messages, refuse, tellBox, tellForm } = settings
     const problem = photoProblem(files, settings)
 
     if (problem) {
@@ -101,9 +103,20 @@ export async function addPhotos(
     tellForm('form-processing-started', { message: messages.uploading })
     tellBox('rich-editor-uploading-file')
 
+    // The page stops an upload that has made no progress for a minute. Where it has said so itself, once is enough.
+    let isSaid = false
+    const givenUp = ({ detail }) => {
+        isSaid = detail?.said === true
+    }
+
+    form?.addEventListener('capell-upload-given-up', givenUp)
+
     const results = await Promise.allSettled(
         files.map((file) => upload(file, settings)),
     )
+
+    form?.removeEventListener('capell-upload-given-up', givenUp)
+
     const photos = results
         .filter(({ status }) => status === 'fulfilled')
         .map(({ value }) => value)
@@ -123,7 +136,7 @@ export async function addPhotos(
         })
     }
 
-    if (photos.length < files.length) {
+    if (photos.length < files.length && !isSaid) {
         refuse(messages.failed)
     }
 }
@@ -156,6 +169,7 @@ function openBox(target) {
         settings: {
             ...JSON.parse(box.dataset.textImages),
             key,
+            form,
             wire: window.Livewire.find(livewireId),
             tellBox: (name, detail = {}) =>
                 send(text, name, { key, livewireId, ...detail }),
@@ -192,6 +206,30 @@ export function takePhotos(event, files, positionIn) {
     return addPhotos(editor, files, positionIn(editor), settings)
 }
 
+/**
+ * Words copied from a word processor or another site, tidied. The text box gets them directly: Firefox
+ * empties a paste event that a script makes.
+ */
+export function takeWords(event, html) {
+    const tidy = html ? tidyPastedText(html) : null
+    const opened = tidy ? openBox(event.target) : null
+
+    if (!opened) {
+        return
+    }
+
+    event.preventDefault()
+    event.stopPropagation()
+
+    opened.editor.view.pasteHTML(tidy.html)
+
+    if (tidy.lostPictures) {
+        const { messages, refuse } = opened.settings
+
+        refuse(messages.lost.replace(':count', String(tidy.lostPictures)))
+    }
+}
+
 export function startTextImages(document) {
     // Heard on the way down, ahead of the text box's own handling.
     document.addEventListener(
@@ -205,6 +243,8 @@ export function startTextImages(document) {
                     Array.from(pasted?.files ?? []),
                     ({ state }) => state.selection.from,
                 )
+            } else {
+                takeWords(event, pasted.getData('text/html'))
             }
         },
         true,

@@ -8,6 +8,7 @@ use BackedEnum;
 use Capell\Admin\Actions\Pages\BuildPageLayoutOptionsQueryAction;
 use Capell\Admin\Actions\Pages\BuildPageRelationshipCountsAction;
 use Capell\Admin\Actions\Pages\ResolvePageAvailabilityStateAction;
+use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Actions\Pages\ScopePagesNeedingAttentionAction;
 use Capell\Admin\Actions\ScopePageRestoreVisibilityAction;
 use Capell\Admin\Contracts\Extenders\PageResourcePageExtender;
@@ -39,7 +40,6 @@ use Capell\Admin\Support\DatabaseUrlExpression;
 use Capell\Admin\Support\Search\AppliesNameSearchRelevance;
 use Capell\Core\Actions\GetNameFromTranslationsAction;
 use Capell\Core\Contracts\Pageable;
-use Capell\Core\Data\Database\SqlFragment;
 use Capell\Core\Enums\BlueprintGroupEnum;
 use Capell\Core\Enums\BlueprintSubjectEnum;
 use Capell\Core\Enums\PublishVisibilityStateEnum;
@@ -48,6 +48,7 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\TableName;
+use Closure;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
 use Filament\Widgets\Widget;
@@ -97,11 +98,10 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
     #[Override]
     public static function getEloquentQuery(): Builder
     {
-        $query = parent::getEloquentQuery()
-            ->withoutGlobalScopes([
-                SoftDeletingScope::class,
-            ])
-            ->whereHas('blueprint', static::applyBaseTypeAdminResourceConstraint(...));
+        $query = static::whereType(
+            parent::getEloquentQuery()->withoutGlobalScopes([SoftDeletingScope::class]),
+            static::applyBaseTypeAdminResourceConstraint(...),
+        );
 
         foreach (app()->tagged(PageTableExtender::TAG) as $extender) {
             if ($extender instanceof PageTableExtender) {
@@ -110,6 +110,38 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
         }
 
         return ScopePageRestoreVisibilityAction::run($query);
+    }
+
+    /** A page whose type is deleted cannot be edited; it is restored from the list, which brings its type back too. */
+    #[Override]
+    public static function getRecordRouteBindingEloquentQuery(): Builder
+    {
+        return parent::getRecordRouteBindingEloquentQuery()->whereHas('blueprint');
+    }
+
+    /**
+     * Limits pages by their type. A deleted page still counts when its type was deleted after it, so the list can
+     * restore both. A package's own page-like records keep to types that are not deleted, because their restore
+     * does not bring a type back.
+     *
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @param  Closure(BuilderContract): void  $constraint
+     * @return Builder<TModel>
+     */
+    public static function whereType(Builder $query, Closure $constraint): Builder
+    {
+        if (! $query->getModel() instanceof Page) {
+            return $query->whereHas('blueprint', $constraint);
+        }
+
+        return $query->whereHas('blueprint', static function (BuilderContract $type) use ($query, $constraint): void {
+            $type->withTrashed()->where(static fn (Builder $either): Builder => $either
+                ->whereNull($either->qualifyColumn('deleted_at'))
+                ->orWhereNotNull($query->qualifyColumn('deleted_at')));
+            $constraint($type);
+        });
     }
 
     /**
@@ -177,18 +209,30 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
             ->with([
                 'site:id,name,default,language_id',
                 'translations',
-                'blueprint:id,name',
-                'ancestors',
+                'blueprint',
+                'layout',
                 'pageUrls',
             ])
-            ->withCount([
-                'children' => fn (Builder $query): Builder => SiteAccess::current()->scope($query),
-                'pageUrls',
-            ]);
+            ->withCount('pageUrls')
+            // A package's pages, such as events, may have no parent or children.
+            ->when(static::hasPageHierarchy(), fn (Builder $query): Builder => $query
+                ->with('ancestors')
+                ->withCount(['children' => fn (Builder $query): Builder => SiteAccess::current()->scope($query)]));
+    }
+
+    /** A result opens where a click on the page in the list does. */
+    #[Override]
+    public static function getGlobalSearchResultUrl(Model $record): ?string
+    {
+        return $record instanceof Page && static::canEdit($record)
+            ? ResolvePageEditorProviderAction::run($record)['url']
+            : parent::getGlobalSearchResultUrl($record);
     }
 
     /**
-     * @param  Page  $record
+     * @template TModel of Model
+     *
+     * @param  Model&Pageable<TModel>&Publishable  $record
      * @return array<int, Htmlable|string>
      */
     #[Override]
@@ -346,7 +390,7 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
         /** @var class-string<Site> $model */
         $model = Site::class;
 
-        $site = is_scalar($siteId) ? SiteAccess::current()->query($model)->find($siteId) : null;
+        $site = is_numeric($siteId) ? SiteAccess::current()->query($model)->find($siteId) : null;
         if (! $site instanceof Site) {
             $site = SiteAccess::current()->query($model)->default()->first();
         }
@@ -432,7 +476,7 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
     {
         $query->orWhereHas(
             'pageUrl',
-            fn (BuilderContract $query): BuilderContract => $query->where('url', 'like', sprintf('%%%s%%', $search))
+            fn (BuilderContract $query): BuilderContract => $query->whereLike('url', sprintf('%%%s%%', $search))
                 ->orWhereHas(
                     'site',
                     fn (BuilderContract $query): BuilderContract => $query->whereHas(
@@ -452,8 +496,7 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
 
         $query->whereColumn(TableName::resolve('site_domains') . '.language_id', TableName::resolve('page_urls') . '.language_id');
 
-        new SqlFragment($url->sql . ' LIKE ?', [...$url->bindings, sprintf('%%%s%%', $search)])
-            ->applyWhere($query->getQuery());
+        $url->applyWhereLike($query->getQuery(), sprintf('%%%s%%', $search));
 
         return $query;
     }
@@ -501,7 +544,12 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
         );
     }
 
-    private static function buildGlobalSearchBreadcrumbs(Page $record): ?HtmlString
+    /**
+     * @template TModel of Model
+     *
+     * @param  Model&Pageable<TModel>  $record
+     */
+    private static function buildGlobalSearchBreadcrumbs(Model&Pageable $record): ?HtmlString
     {
         $breadcrumbs = [];
 
@@ -509,7 +557,7 @@ class PageResource extends SiteScopedResource implements DeclaresListKit, Valida
             $breadcrumbs[] = e($record->site->name);
         }
 
-        if ($record->ancestors->isNotEmpty()) {
+        if ($record::hasPageHierarchy() && $record->ancestors->isNotEmpty()) {
             $breadcrumbs[] = $record->ancestors
                 ->pluck('name')
                 ->map(fn (string $name): string => e($name))

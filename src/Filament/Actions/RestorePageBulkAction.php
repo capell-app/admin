@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Actions;
 
 use Capell\Admin\Actions\RestorePageCascadeAction;
+use Capell\Admin\Support\Media\RestoredPhotosMessage;
 use Capell\Core\Models\Page;
 use Filament\Actions\RestoreBulkAction;
 use Filament\Notifications\Notification;
@@ -20,6 +21,8 @@ final class RestorePageBulkAction extends RestoreBulkAction
     protected function setUp(): void
     {
         parent::setUp();
+        $this->successNotification(RestoredPhotosMessage::addTo(...))
+            ->failureNotification(RestoredPhotosMessage::addTo(...));
         $this->missingBulkProcessingFailureNotificationMessage(__('capell-admin::message.restore_cascade_failed_selection'));
 
         $this->action(function (): void {
@@ -39,7 +42,9 @@ final class RestorePageBulkAction extends RestoreBulkAction
                         }
 
                         $result = RestorePageCascadeAction::make()->restoreWithResult($record);
-                        if (! $result->restored) {
+                        if ($result->refusal !== null) {
+                            $this->reportBulkProcessingFailure('page-type-' . $result->refusal, e($result->refusal));
+                        } elseif (! $result->restored) {
                             $this->reportBulkProcessingFailure();
                         } elseif ($result->notice !== null) {
                             $notices[] = $result->notice;
@@ -54,7 +59,7 @@ final class RestorePageBulkAction extends RestoreBulkAction
                 }
 
                 if ($notices !== []) {
-                    Notification::make()->title(__('capell-admin::message.recently_deleted_restored'))
+                    Notification::make()->title(__('capell-admin::message.record_restored'))
                         ->body(implode("\n", array_unique($notices)))->warning()->send();
                 }
             });

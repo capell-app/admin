@@ -11,6 +11,7 @@ use Capell\Admin\Enums\ResourceEnum;
 use Capell\Admin\Enums\Themes\ThemeActivationScope;
 use Capell\Admin\Filament\Components\Tables\Actions\ReplicateAction;
 use Capell\Admin\Filament\Resources\Themes\Pages\ManageThemes;
+use Capell\Admin\Support\Themes\ThemeLibraryRuntime;
 use Capell\Core\Actions\CreateThemeAction;
 use Capell\Core\Enums\DefaultColorEnum;
 use Capell\Core\Models\Blueprint;
@@ -44,56 +45,15 @@ use Spatie\Permission\Models\Permission;
 uses(CreatesAdminUser::class)
     ->group('theme');
 
-function themeHeaderActionGroup(ManageThemes $page): ActionGroup
-{
-    $actionGroup = collect(themeHeaderActions($page))
-        ->first(fn (object $action): bool => $action instanceof ActionGroup
-            && ($action->getFlatActions()['createTheme'] ?? null) instanceof Action);
-
-    throw_unless($actionGroup instanceof ActionGroup, LogicException::class, 'Theme header action group was not registered.');
-
-    return $actionGroup;
-}
-
-/**
- * @return array<string, Action|ActionGroup>
- */
-function themeHeaderActions(ManageThemes $page): array
-{
-    return (fn (): array => $this->getHeaderActions())->call($page);
-}
-
-/**
- * @return array<int, string>
- */
+/** @return list<string> */
 function themeHeaderActionNames(ManageThemes $page): array
 {
-    return collect(themeHeaderActions($page))
-        ->map(function (Action|ActionGroup $action): string {
-            if ($action instanceof ActionGroup) {
-                return 'grouped';
-            }
+    $actions = (fn (): array => $this->getHeaderActions())->call($page);
 
-            $name = $action->getName();
-
-            throw_if($name === null || $name === '', LogicException::class, 'Theme header action is missing a name.');
-
-            return $name;
-        })
-        ->values()
-        ->all();
-}
-
-/**
- * @param  array<int, string>  $actionNames
- */
-function lastThemeHeaderActionName(array $actionNames): string
-{
-    $lastActionNameKey = array_key_last($actionNames);
-
-    throw_if($lastActionNameKey === null, LogicException::class, 'Theme header action list is empty.');
-
-    return $actionNames[$lastActionNameKey];
+    return array_values(collect($actions)
+        ->flatMap(fn (Action|ActionGroup $action): array => $action instanceof ActionGroup ? array_keys($action->getFlatActions()) : [$action->getName()])
+        ->map(fn (mixed $name): string => (string) $name)
+        ->all());
 }
 
 /**
@@ -103,7 +63,7 @@ function createThemePageScopedUser(SupportCollection $assignedSiteIds): User
 {
     $user = User::factory()->createOne();
     $user->assignedSiteIds = $assignedSiteIds;
-    foreach (['view_any', 'view'] as $affix) {
+    foreach (['view_any', 'view', 'update'] as $affix) {
         $user->givePermissionTo(Permission::findOrCreate(ResourceEnum::Theme->permission($affix), 'web'));
     }
 
@@ -231,22 +191,16 @@ it('theme table renders standard theme summary columns', function (): void {
         ->assertTableActionDoesNotExist('viewThemeDetails', record: $theme);
 });
 
-it('theme page groups header actions for creating and installing themes', function (): void {
-    $actionGroup = themeHeaderActionGroup(new ManageThemes);
-    $groupedActions = $actionGroup->getFlatActions();
-
-    expect($actionGroup->getLabel())->toBe(__('capell-admin::theme-library.actions.add_theme'))
-        ->and($actionGroup->getIcon())->toBe('heroicon-o-plus')
-        ->and($actionGroup->isButton())->toBeTrue()
-        ->and($actionGroup->getDropdownPlacement())->toBe('bottom-end')
-        ->and(array_slice(collect($groupedActions)->keys()->all(), 0, 2))->toBe(['createTheme', 'installTheme'])
-        ->and($groupedActions['createTheme']->getLabel())->toBe(__('capell-admin::theme-library.actions.create_new_theme'))
-        ->and($groupedActions['createTheme']->getIcon())->toBe('heroicon-o-paint-brush')
-        ->and($groupedActions['installTheme']->getLabel())->toBe(__('capell-admin::theme-library.actions.install_theme'))
-        ->and($groupedActions['installTheme']->getIcon())->toBe('heroicon-o-cube');
+it('keeps making and adding themes with the developer tools, not in the header', function (): void {
+    expect(themeHeaderActionNames(new ManageThemes))->not->toContain('createTheme')->not->toContain('installTheme');
 
     Livewire::test(ManageThemes::class)
         ->assertSuccessful()
+        ->assertSeeInOrder([
+            __('capell-admin::themes_screen.developers'),
+            __('capell-admin::theme-library.actions.create_new_theme'),
+            __('capell-admin::theme-library.actions.install_theme'),
+        ])
         ->assertActionExists('createTheme')
         ->assertActionExists('installTheme')
         ->assertActionDoesNotExist('create')
@@ -449,50 +403,7 @@ it('theme page resolves registered header actions from optional packages', funct
         ->assertSuccessful()
         ->assertActionExists('testThemeMarketplaceAction');
 
-    $actionNames = themeHeaderActionNames(new ManageThemes);
-
-    expect($actionNames)->toContain('testThemeMarketplaceAction')
-        ->and(lastThemeHeaderActionName($actionNames))->toBe('grouped')
-        ->and(themeHeaderActionGroup(new ManageThemes)->getFlatActions())
-        ->toHaveKeys(['createTheme', 'installTheme']);
-});
-
-it('theme page groups marketplace install action when it is registered', function (): void {
-    app()->bind('test.theme.marketplace.header.extender', fn (): ResourceHeaderActionExtender => new class implements ResourceHeaderActionExtender
-    {
-        public function supports(string $pageClass): bool
-        {
-            return $pageClass === ManageThemes::class;
-        }
-
-        public function actions(): array
-        {
-            return [
-                Action::make('installMarketplaceTheme')
-                    ->label('Browse Marketplace')
-                    ->icon('heroicon-o-shopping-bag'),
-            ];
-        }
-    });
-
-    app()->tag(['test.theme.marketplace.header.extender'], ResourceHeaderActionExtender::TAG);
-
-    $actions = themeHeaderActions(new ManageThemes);
-    $groupedActions = themeHeaderActionGroup(new ManageThemes)->getFlatActions();
-    $marketplaceAction = collect($actions)
-        ->first(fn (Action|ActionGroup $action): bool => $action instanceof Action
-            && $action->getName() === 'installMarketplaceTheme');
-
-    $actionNames = themeHeaderActionNames(new ManageThemes);
-
-    throw_unless($marketplaceAction instanceof Action, LogicException::class, 'Marketplace theme action was not registered.');
-
-    expect($actionNames[1] ?? null)->toBe('installMarketplaceTheme')
-        ->and(lastThemeHeaderActionName($actionNames))->toBe('grouped')
-        ->and($marketplaceAction->getLabel())->toBe('Browse Marketplace')
-        ->and($marketplaceAction->getIcon())->toBe('heroicon-o-shopping-bag')
-        ->and($groupedActions)->toHaveKeys(['createTheme', 'installTheme'])
-        ->and($groupedActions)->not->toHaveKey('installMarketplaceTheme');
+    expect(themeHeaderActionNames(new ManageThemes))->toContain('testThemeMarketplaceAction');
 });
 
 it('site scoped admins can open the theme page with preview action available', function (): void {
@@ -624,7 +535,7 @@ it('theme colors repeater tolerates null form state during action hydration', fu
     $createdTheme = Theme::query()->where('key', $theme->key)->firstOrFail();
 
     expect(data_get($createdTheme->meta, 'colors'))->toBeNull()
-        ->and(data_get($createdTheme->meta, 'editor.brand.primaryColor'))->toBe('#0f766e');
+        ->and(data_get($createdTheme->meta, 'editor.brand', []))->toBe([]);
 });
 
 it('can not create theme without required data', function (): void {
@@ -740,7 +651,7 @@ it('can edit database-backed theme fields from the admin form', function (): voi
                 ->and((bool) $state['default'])->toBeTrue()
                 ->and((bool) $state['status'])->toBeTrue()
                 ->and(data_get($state, 'meta.editor.preset.active'))->toBe('launch')
-                ->and(data_get($state, 'meta.editor.brand.primaryColor'))->toBe('#0f766e')
+                ->and(data_get($state, 'meta.editor.brand.primaryColor'))->toBeNull()
                 ->and(data_get($state, 'meta.editor.assets.paths'))->toBe('/themes/foundation.css')
                 ->and(data_get($state, 'admin.editor.description'))->toBe('Available theme definition.');
 
@@ -751,7 +662,7 @@ it('can edit database-backed theme fields from the admin form', function (): voi
             'key' => 'foundation-edited',
             'meta' => [
                 'editor' => [
-                    'preset' => ['active' => 'launch'],
+                    'preset' => ['active' => 'editorial'],
                     'brand' => [
                         'primaryColor' => '#2563eb',
                         'accentColor' => '#f59e0b',
@@ -788,7 +699,7 @@ it('can edit database-backed theme fields from the admin form', function (): voi
         ->order->toBe(9)
         ->default->toBeFalse()
         ->status->toBeFalse()
-        ->meta->editor->preset->active->toBe('launch')
+        ->meta->editor->preset->active->toBe('editorial')
         ->meta->editor->brand->primaryColor->toBe('#2563eb')
         ->meta->editor->advanced->customCss->toBe('.edited-theme { color: #2563eb; }')
         ->meta->editor->assets->paths->toBe([
@@ -906,6 +817,61 @@ it('can apply a theme globally from the theme table actions', function (): void 
         ->and($activeTheme->refresh()->default)->toBeFalse();
 });
 
+it("applies a theme to the owner's site when they confirm the dialog as it opens", function (): void {
+    // Bug caught: the first choice only set the theme for new sites, so visitors saw no change.
+    $currentTheme = Theme::factory()->createOne(['default' => true]);
+    $selectedTheme = Theme::factory()->createOne(['default' => false]);
+    registerManageThemesDefinition($selectedTheme);
+    $site = Site::factory()->theme($currentTheme)->create();
+
+    Livewire::test(ManageThemes::class)
+        ->mountAction(TestAction::make('applyTheme')->table($selectedTheme))
+        ->assertSchemaStateSet([
+            'scope' => ThemeActivationScope::SelectedSites->value,
+            'site_ids' => [$site->getKey()],
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    expect($site->refresh()->theme_id)->toBe($selectedTheme->getKey())
+        ->and($currentTheme->refresh()->default)->toBeTrue();
+});
+
+it('asks which site to use when there is more than one', function (): void {
+    $currentTheme = Theme::factory()->createOne(['default' => true]);
+    $selectedTheme = Theme::factory()->createOne(['default' => false]);
+    registerManageThemesDefinition($selectedTheme);
+    $sites = Site::factory()->theme($currentTheme)->count(2)->create();
+
+    Livewire::test(ManageThemes::class)
+        ->callAction(TestAction::make('applyTheme')->table($selectedTheme))
+        ->assertHasFormErrors(['site_ids']);
+
+    expect($sites->map->refresh()->pluck('theme_id')->unique()->all())->toBe([$currentTheme->getKey()]);
+});
+
+it('calls a theme active only when a site uses it', function (): void {
+    // Bug caught: the theme kept for new sites was called "Active" while no visitor saw it.
+    $usedTheme = Theme::factory()->createOne(['name' => 'Used theme', 'default' => false]);
+    $newSitesTheme = Theme::factory()->createOne(['name' => 'New sites theme', 'default' => true]);
+    Site::factory()->theme($usedTheme)->create();
+
+    $cards = [];
+    foreach ([$usedTheme, $newSitesTheme] as $theme) {
+        $card = resolve(ThemeLibraryRuntime::class)->installedCard($theme->refresh());
+        $cards[$theme->name] = ['active' => $card->active, 'defaultForNewSites' => $card->defaultForNewSites];
+    }
+
+    expect($cards)->toBe([
+        'Used theme' => ['active' => true, 'defaultForNewSites' => false],
+        'New sites theme' => ['active' => false, 'defaultForNewSites' => true],
+    ]);
+
+    Livewire::test(ManageThemes::class)
+        ->assertSeeText(__('capell-admin::theme-library.labels.active'))
+        ->assertSeeText(__('capell-admin::theme-library.labels.default_for_new_sites'));
+});
+
 it('tells the editor what visitors will see before a theme is applied', function (): void {
     // Catches: an apply dialog that talks about cache keys instead of what visitors will see.
     $theme = Theme::factory()->createOne(['default' => false]);
@@ -1013,7 +979,7 @@ it('site scoped admins cannot tamper theme apply scope or site ids', function ()
         ->and($unassignedSite->refresh()->theme_id)->toBe($globalTheme->getKey());
 });
 
-it('forged apply calls from a view-only theme user cannot rewrite a site theme or enable a disabled theme', function (): void {
+it('forged apply calls from somebody without the right to change the site cannot rewrite a site theme or enable a disabled theme', function (): void {
     $globalTheme = Theme::factory()->createOne(['default' => true]);
     $disabledTheme = Theme::factory()->createOne(['default' => false, 'status' => false]);
     registerManageThemesDefinition($disabledTheme);

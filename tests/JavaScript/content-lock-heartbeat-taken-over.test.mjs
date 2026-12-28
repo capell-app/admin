@@ -18,7 +18,11 @@ const copy = (title, more = {}) =>
     })
 
 /** The page editor's component on a stand-in page, with a real-enough browser storage. */
-async function open(t, factory, { stored = {}, form = null, clipboard } = {}) {
+async function open(
+    t,
+    factory,
+    { stored = {}, form = null, clipboard, otherVersion } = {},
+) {
     const map = new Map(Object.entries(stored))
     const previous = Object.getOwnPropertyDescriptors(globalThis)
     let status = 200
@@ -53,14 +57,20 @@ async function open(t, factory, { stored = {}, form = null, clipboard } = {}) {
     const $wire = {
         data: { title: 'Page' },
         pageVersionOpen: 3,
+        otherVersionOpen: otherVersion,
         autosavedAt: null,
         notSavedBecauseOf: null,
         autosaves: 0,
         autosave() {
             this.autosaves++
         },
-        $set(name, value) {
-            this[name] = value
+        $set() {
+            assert.fail('blocks still on screen would write into the copy')
+        },
+        takesBrowserCopy: true,
+        async restoreBrowserCopy(data) {
+            if (this.takesBrowserCopy) this.data = data
+            return this.takesBrowserCopy
         },
         $hook: (name, callback) => (commit = callback),
     }
@@ -72,8 +82,10 @@ async function open(t, factory, { stored = {}, form = null, clipboard } = {}) {
             offersOwnCopy: true,
             localDraftAvailableMessage: 'Unsaved changes',
             localDraftOlderMessage: 'Unsaved changes, page saved since',
+            localDraftOwnOlderMessage: 'Unsaved changes, saved by you since',
             notSavedMessage: 'Not saved: :name is editing now',
             newerSaveMessage: 'Not saved: :name saved',
+            newerOwnSaveMessage: 'Not saved: you saved at :time',
             textCopiedMessage: 'Copied',
             copyTextFailedMessage: 'Copy it here',
         }),
@@ -99,6 +111,22 @@ async function open(t, factory, { stored = {}, form = null, clipboard } = {}) {
         /** The editor asks the server to save what the form holds now. */
         save: () =>
             commit({ commit: { calls: [{ method: 'save' }] }, succeed() {} }),
+        /** The server answers, and says whether it keeps its own form as it stands. */
+        async answered({ data, isFormKept }) {
+            let done
+            commit({
+                commit: { calls: [{ method: 'schedule' }] },
+                succeed: (callback) => (done = callback),
+            })
+            $wire.data = data
+            $wire.isFormKept = isFormKept
+            $wire.__instance = { canonical: { data } }
+            // An undone save forgets when words were last kept.
+            $wire.autosavedAt = null
+            done()
+            await settle()
+            await component.persistLocalDraft()
+        },
         /** The server answers an autosave of what the form holds now. */
         async autosaved() {
             let done
@@ -117,6 +145,66 @@ for (const [label, factory] of [
     ['source', heartbeatSource],
     ['published', published],
 ]) {
+    test(`${label}: a copy counts as held by the server only when the server keeps that form`, async (t) => {
+        const page = await open(t, factory, {})
+        page.$wire.autosavedAt = 'earlier'
+        const own = () =>
+            [...page.map.values()]
+                .map((raw) => JSON.parse(raw))
+                .find((kept) => kept.data?.title === 'Typed')
+
+        await page.answered({ data: { title: 'Typed' }, isFormKept: false })
+        assert.equal(own().autosaved, false)
+
+        await page.answered({ data: { title: 'Typed' }, isFormKept: true })
+        assert.equal(own().autosaved, true)
+    })
+
+    test(`${label}: a copy the server could not put back stays in the browser`, async (t) => {
+        const page = await open(t, factory, {
+            stored: {
+                [OWN_KEY]: copy('Typed, then closed', { autosaved: false }),
+            },
+        })
+        const stored = page.map.get(OWN_KEY)
+        page.$wire.takesBrowserCopy = false
+        await page.component.restoreLocalDraft()
+        await settle()
+        await page.autosaved()
+
+        assert.equal(page.map.get(OWN_KEY), stored)
+        assert.equal(page.component.localDraftAvailable, true)
+
+        page.$wire.takesBrowserCopy = true
+        await page.component.restoreLocalDraft()
+        await settle()
+        assert.deepEqual(page.$wire.data, { title: 'Typed, then closed' })
+    })
+
+    test(`${label}: a copy that would replace a colleague's words asks first, also in a form nobody touched`, async (t) => {
+        const page = await open(t, factory, {
+            stored: {
+                [OWN_KEY]: copy('Typed, then closed', { autosaved: false }),
+            },
+        })
+        const asked = []
+        let answer = false
+        globalThis.window.confirm = (question) => {
+            asked.push(question)
+            return answer
+        }
+        page.component.localDraftRestoreConfirm = 'This has words of Ed'
+        page.component.localDraftRestoreAlwaysAsks = true
+        const before = page.$wire.data
+        await page.component.restoreLocalDraft()
+        assert.deepEqual(asked, ['This has words of Ed'])
+        assert.deepEqual(page.$wire.data, before)
+
+        answer = true
+        await page.component.restoreLocalDraft()
+        assert.deepEqual(page.$wire.data, { title: 'Typed, then closed' })
+    })
+
     test(`${label}: words the server never got are offered when the page is opened again`, async (t) => {
         const page = await open(t, factory, {
             stored: {
@@ -191,6 +279,12 @@ for (const [label, factory] of [
         assert.equal(page.component.newerSaveMessage(), '')
         page.$wire.newerSaveBy = 'Sam'
         assert.equal(page.component.newerSaveMessage(), 'Not saved: Sam saved')
+        page.$wire.newerSaveBy = null
+        page.$wire.newerOwnSaveAt = '13 Jul 2027, 19:30'
+        assert.equal(
+            page.component.newerSaveMessage(),
+            'Not saved: you saved at 13 Jul 2027, 19:30',
+        )
     })
 
     test(`${label}: words kept twice as the tab closed are offered once`, async (t) => {
@@ -214,6 +308,23 @@ for (const [label, factory] of [
         })
         assert.equal(
             page.component.localDraftAvailableMessage,
+            'Unsaved changes, page saved since',
+        )
+    })
+
+    test(`${label}: does not take one's own Publish for somebody else's save`, async (t) => {
+        const stored = {
+            [OWN_KEY]: copy('Older', { autosaved: false, pageVersion: 2 }),
+        }
+        const mine = await open(t, factory, { stored, otherVersion: 2 })
+        assert.equal(
+            mine.component.localDraftAvailableMessage,
+            'Unsaved changes, saved by you since',
+        )
+
+        const theirs = await open(t, factory, { stored, otherVersion: 3 })
+        assert.equal(
+            theirs.component.localDraftAvailableMessage,
             'Unsaved changes, page saved since',
         )
     })
