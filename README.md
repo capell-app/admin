@@ -34,7 +34,7 @@ Admin does not own:
 
 ## Install
 
-Admin depends on `capell-app/core` and is optional. The recommended path is `composer require capell-app/core` → `php artisan capell:install`, which adds Admin when you select it. To add it manually to an existing Capell app:
+Admin is part of `capell-app/capell` and is installed with it. The recommended path is `composer require capell-app/capell` → `php artisan capell:install`, which asks only for your email. To add Admin to an application that has `capell-app/core` alone:
 
 ```bash
 composer require capell-app/admin
@@ -126,7 +126,7 @@ For resource or schema changes, include the matching focused test file first. Fo
 | Filament | `^5.12.1`                        |
 | Core     | The same release as this package |
 
-Each Capell 1.x minor receives security fixes for at least 24 months from its release date. The latest 1.x minor remains supported while 1.x is current and for at least 12 months after the next major release. Upgrade all installed Capell foundation packages together to the same supported release before requesting a fix. See the [Capell security policy](https://github.com/capell-app/capell/security/policy) for vulnerability reporting.
+Only the newest Capell version gets fixes, including security fixes. An older version gets none: update all Capell packages together to the newest one before you ask for a fix. See the [Capell security policy](https://github.com/capell-app/capell/security/policy) for vulnerability reporting.
 
 Support covers the dependency ranges above. When an upstream release reaches its own end of life earlier, upgrading that dependency may be required to receive a safe fix.
 

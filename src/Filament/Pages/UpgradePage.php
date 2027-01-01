@@ -14,8 +14,10 @@ use Capell\Admin\Data\Upgrade\UpgradeNoticeData;
 use Capell\Admin\Enums\CapellPermission;
 use Capell\Admin\Enums\NavigationGroupEnum;
 use Capell\Admin\Filament\Concerns\HasCapellPageShield;
+use Capell\Admin\Support\Notifications\FailureReason;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Admin\Support\Upgrade\ComposerUpdateCommand;
+use Capell\Admin\Support\Upgrade\UpgradePageHook;
 use Capell\Core\Actions\Upgrade\BuildUpgradeReadinessReportAction;
 use Capell\Core\Data\Upgrade\UpgradeReadinessReportData;
 use Capell\Core\Enums\Upgrade\UpgradeRunEventLevel;
@@ -47,7 +49,7 @@ class UpgradePage extends Page
     use HasCapellPageShield;
 
     /** Where a package that can run the update shows its button. What it renders takes the place of the command. */
-    public const string UPDATE_EVERYTHING_HOOK = 'capell-admin::upgrade.update-everything';
+    public const string UPDATE_EVERYTHING_HOOK = UpgradePageHook::UPDATE_EVERYTHING;
 
     private const string UPDATE_NOTICE_DISMISSALS_TABLE = 'marketplace_update_notice_dismissals';
 
@@ -333,7 +335,7 @@ class UpgradePage extends Page
             Notification::make('update-check-failed')
                 ->danger()
                 ->title(__('capell-admin::message.update_check_failed'))
-                ->body($throwable->getMessage())
+                ->body(FailureReason::of($throwable)->toHtml())
                 ->send();
 
             return null;
@@ -384,7 +386,7 @@ class UpgradePage extends Page
             Notification::make('update-notice-dismiss-failed')
                 ->danger()
                 ->title(__('capell-admin::message.update_notice_dismiss_failed'))
-                ->body($throwable->getMessage())
+                ->body(FailureReason::of($throwable)->toHtml())
                 ->send();
 
             return null;

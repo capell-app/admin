@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Actions\Page;
 
 use Capell\Admin\Actions\Pages\ResolvePageCreationSiteAction;
-use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Actions\Pages\ResolvePageJourneyLanguageAction;
 use Capell\Admin\Actions\Pages\ValidatePageAuthoringAction;
 use Capell\Admin\Data\Configurators\ConfiguratorContextData;
@@ -20,7 +19,6 @@ use Capell\Admin\Support\Pages\PagePublishSentinel;
 use Capell\Core\Actions\GetEditPageResourceUrlAction;
 use Capell\Core\Actions\PageSavedAction;
 use Capell\Core\Contracts\Pageable;
-use Capell\Core\Models\Page as PageModel;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\Slug\SlugGenerator;
@@ -32,6 +30,7 @@ use Filament\Resources\Pages\ListRecords;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Override;
 use RuntimeException;
@@ -83,9 +82,7 @@ class CreatePageAction extends CreateAction
                     ->title(__('filament-actions::create.single.notifications.created.title'))
                     ->success();
             })
-            ->successRedirectUrl(fn (Pageable $record): ?string => $record instanceof PageModel
-                ? resolve(ResolvePageEditorProviderAction::class)->urlAfterCreating($record)
-                : GetEditPageResourceUrlAction::run($record))
+            ->successRedirectUrl(fn (Pageable $record): ?string => GetEditPageResourceUrlAction::run($record))
             ->mountUsing(function (Schema $schema, self $action): void {
                 /** @var class-string<PageResource> $resource */
                 $resource = $action->getResource();
@@ -127,7 +124,8 @@ class CreatePageAction extends CreateAction
                 );
             })
             ->after(function (Pageable $record, self $action): void {
-                PageSavedAction::run($record, $action->getRawData());
+                // A new page had no addresses before.
+                PageSavedAction::run($record, Arr::except($action->getRawData(), '_previous_urls'));
             })
             ->using(
                 /**

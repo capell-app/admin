@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 return [
+    'copy' => 'Copy',
+    'add_icon' => 'Add an icon',
     'use_site_languages' => 'Use site languages',
     'edit_user' => 'Edit user',
     'edit_role_permissions' => 'Edit role permissions',
@@ -55,6 +57,9 @@ return [
     'download' => 'Download',
     'done' => 'Done',
     'edit' => 'Edit',
+    'edit_as_html' => 'Edit as HTML',
+    'use_heading' => 'Use this heading',
+    'use_new_title' => 'Use the new title without formatting',
     'edit_layout' => 'Edit layout',
     'edit_blueprint' => 'Edit blueprint',
     'edit_theme' => 'Edit theme',
@@ -88,7 +93,6 @@ return [
     'remove' => 'Remove',
     'remove_package' => 'Remove package',
     'clear_search_and_filters' => 'Clear search and filters',
-    'replicate_page' => 'Replicate page',
     'reset_role_permissions' => 'Reset permissions',
     'resubmit_for_review' => 'Resubmit for review',
     'revisions' => 'Versions (:count)',
@@ -98,7 +102,6 @@ return [
         'save' => 'Save settings',
     ],
     'save' => 'Save',
-    'save_and_publish' => 'Save and publish',
     'save_as_draft' => 'Save as draft',
     'save_as_draft_modal_heading' => 'Save as draft',
     'save_as_draft_modal_submit' => 'Save draft',
@@ -109,6 +112,9 @@ return [
     'take_over_content_lock' => 'Take over editing',
     'copy_my_text' => 'Copy my text',
     'reload_page' => 'Reload the page',
+    'save_mine_anyway' => 'Save mine anyway',
+    'see_newer_save' => 'See the newer one',
+    'sign_in_new_tab' => 'Sign in in a new tab',
     'unpublish' => 'Unpublish',
     'uninstall_confirmed_extensions' => 'Uninstall confirmed extensions',
     'uninstall_extension' => 'Uninstall',
@@ -131,5 +137,7 @@ return [
     'get_more_extensions' => 'Get more extensions',
     'send_for_review' => 'Send for review',
     'schedule' => 'Schedule',
+    'open_copy' => 'Open the copy',
     'open_page' => 'Open page',
+    'visual_editor' => 'Visual editor',
 ];

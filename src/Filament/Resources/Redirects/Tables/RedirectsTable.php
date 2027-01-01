@@ -6,6 +6,7 @@ namespace Capell\Admin\Filament\Resources\Redirects\Tables;
 
 use Capell\Admin\Actions\Redirects\TestRedirectAction;
 use Capell\Admin\Enums\RedirectHitCountBucketEnum;
+use Capell\Admin\Filament\Actions\EditRelatedAction;
 use Capell\Admin\Filament\Actions\ForceDeleteBulkAction;
 use Capell\Admin\Filament\Components\Tables\Actions\EditAction;
 use Capell\Admin\Filament\Components\Tables\Columns\DateColumn;
@@ -15,6 +16,7 @@ use Capell\Admin\Filament\Components\Tables\Columns\StatusIconColumn;
 use Capell\Admin\Filament\Contracts\TableConfigurator;
 use Capell\Admin\Filament\ListKit\ListKit;
 use Capell\Admin\Filament\Resources\Languages\LanguageResource;
+use Capell\Admin\Filament\Resources\Pages\Tables\PagesTable;
 use Capell\Admin\Filament\Resources\Redirects\Support\RedirectTestNotification;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Support\Enums\EnumPresentationRegistry;
@@ -76,7 +78,8 @@ class RedirectsTable implements TableConfigurator
                         ->icon('heroicon-o-building-storefront')
                         ->url(fn (PageUrl $record): ?string => self::siteEditUrl($record))
                         ->hidden(fn (PageUrl $record): bool => self::siteEditUrl($record) === null),
-                    Action::make('edit-language')
+                    EditRelatedAction::make('edit-language')
+                        ->related(self::language(...))
                         ->label(__('capell-admin::button.edit'))
                         ->icon('heroicon-o-language')
                         ->authorize(fn (PageUrl $record): bool => self::canEditLanguage($record))
@@ -94,7 +97,8 @@ class RedirectsTable implements TableConfigurator
                     ->authorizeIndividualRecords('delete'),
                 RestoreBulkAction::make()
                     ->authorizeIndividualRecords('restore'),
-                ForceDeleteBulkAction::make(),
+                ForceDeleteBulkAction::make()
+                    ->authorizeIndividualRecords('forceDelete'),
             ])
             ->emptyStateHeading(__('capell-admin::generic.no_redirects'));
     }
@@ -121,10 +125,12 @@ class RedirectsTable implements TableConfigurator
                     name: 'site',
                     titleAttribute: 'name',
                     modifyQueryUsing: fn (Builder $query): Builder => SiteAccess::current()->scope($query, 'id'),
-                ),
+                )
+                ->hidden(PagesTable::hasOneSite(...)),
             SelectFilter::make('language_id')
                 ->label(__('capell-admin::form.language'))
-                ->relationship(name: 'language', titleAttribute: 'name'),
+                ->relationship(name: 'language', titleAttribute: 'name')
+                ->hidden(PagesTable::hasOneLanguagePerSite(...)),
             TernaryFilter::make('status')
                 ->label(__('capell-admin::table.status'))
                 ->trueLabel(__('capell-admin::generic.active'))

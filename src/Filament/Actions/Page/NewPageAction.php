@@ -6,16 +6,18 @@ namespace Capell\Admin\Filament\Actions\Page;
 
 use Capell\Admin\Actions\Pages\QuickCreatePageAction;
 use Capell\Admin\Actions\Pages\ResolvePageCreationSiteAction;
-use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
 use Capell\Admin\Actions\Pages\ResolvePageJourneyLanguageAction;
 use Capell\Admin\Contracts\Extenders\NewPageFormExtender;
 use Capell\Admin\Data\Pages\QuickCreatePageData;
 use Capell\Admin\Enums\ResourceEnum;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
+use Capell\Admin\Support\Pages\PageTypeAccess;
+use Capell\Core\Actions\GetEditPageResourceUrlAction;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
+use Capell\Core\Support\PageTree\PageTreeLock;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Closure;
 use Filament\Actions\Action;
@@ -27,7 +29,6 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Support\Enums\Width;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Component as LivewireComponent;
 use Override;
@@ -89,7 +90,7 @@ final class NewPageAction extends Action
                     ->title(__('capell-admin::message.page_created', ['title' => $page->name]))
                     ->send();
 
-                $livewire->redirect(resolve(ResolvePageEditorProviderAction::class)->urlAfterCreating($page));
+                $livewire->redirect(GetEditPageResourceUrlAction::run($page));
             });
     }
 
@@ -168,19 +169,22 @@ final class NewPageAction extends Action
         $blueprintId = filled($data['blueprint_id'] ?? null) ? (int) $data['blueprint_id'] : null;
 
         // Only a type this form offers may be used; a type cannot be smuggled in from elsewhere.
-        if ($blueprintId !== null && ! array_key_exists($blueprintId, $types)) {
+        $siteId = $parent instanceof Page ? (int) $parent->site_id : (int) $data['site_id'];
+
+        if ($blueprintId !== null && (! array_key_exists($blueprintId, $types) || ! PageTypeAccess::allows($blueprintId, $siteId))) {
             $attribute = (string) __('capell-admin::form.page_template');
 
             throw ValidationException::withMessages(['blueprint_id' => __('validation.in', ['attribute' => $attribute])]);
         }
 
         // The title doubles as the address; both can be changed in the editor, which opens straight
-        // after, and the page stays a draft until it is published there.
-        return DB::transaction(function () use ($data, $blueprintId, $parent): Page {
+        // after, and the page stays a draft until it is published there. The turn in the page tree comes before
+        // anything is read, so an address somebody else took a moment ago is seen as taken.
+        return PageTreeLock::run((new Page)->getConnection(), function () use ($data, $blueprintId, $parent, $siteId): Page {
             $page = QuickCreatePageAction::run(new QuickCreatePageData(
                 title: (string) $data['name'],
                 slug: null,
-                siteId: $parent instanceof Page ? (int) $parent->site_id : (int) $data['site_id'],
+                siteId: $siteId,
                 languageId: (int) $data['language_id'],
                 blueprintId: $blueprintId,
                 parentId: $parent?->id,
@@ -230,12 +234,15 @@ final class NewPageAction extends Action
             : ResolvePageCreationSiteAction::run($this->siteIdUsing instanceof Closure ? $this->evaluate($this->siteIdUsing) : null);
         $language = ResolvePageJourneyLanguageAction::run($site?->id, $this->languageIdUsing instanceof Closure ? $this->evaluate($this->languageIdUsing) : null);
         $languages = $this->languageOptions($site);
+        // The site's languages come in no fixed order, so without a choice it is the main one, not the first.
+        $languageId = collect([$language?->id, $site?->language_id])
+            ->first(static fn (?int $id): bool => $id !== null && array_key_exists($id, $languages));
         $defaultType = Page::getDefaultType($this->getPageResource()::getResourceName())?->getKey();
         $types = $this->pageTypeOptions();
 
         return [
             'site_id' => $site?->id,
-            'language_id' => array_key_exists((int) $language?->id, $languages) ? $language?->id : (array_key_first($languages) ?? $site?->language_id),
+            'language_id' => $languageId ?? array_key_first($languages) ?? $site?->language_id,
             'blueprint_id' => array_key_exists((int) $defaultType, $types) ? $defaultType : array_key_first($types),
         ];
     }
@@ -321,9 +328,14 @@ final class NewPageAction extends Action
             ->pageType()
             ->adminResource($this->getPageResource()::getResourceName())
             ->hiddenSystemGroup()
+            ->with('roleRestrictions')
             ->ordered()
             ->get()
             ->reject(fn (Blueprint $type): bool => $this->isUnderParent && ($type->admin['without_parent_page'] ?? false) === true)
+            // A type kept for other roles, on every site the person may use. Only a restricted type is worth loading the sites for.
+            ->filter(fn (Blueprint $type): bool => ! $type->isRoleRestricted() || $this->sites()->isEmpty() || $this->sites()->contains(
+                fn (Site $site): bool => PageTypeAccess::allows((int) $type->getKey(), (int) $site->getKey()),
+            ))
             ->pluck('name', 'id')
             ->all();
 

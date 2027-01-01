@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Filament\ListKit;
 
+use Capell\Admin\Contracts\Extenders\ListTileExtender;
 use Capell\Admin\Filament\ListKit\Contracts\DeclaresListKit;
 use Capell\Admin\Filament\ListKit\Widgets\ListKitChartWidget;
 use Capell\Admin\Filament\ListKit\Widgets\ListKitStatsWidget;
@@ -32,8 +33,7 @@ final class ListKit
     private const int FILTERS_IN_SIGHT = 4;
 
     /**
-     * The header widgets for a resource's list page: the stat tiles, then the chart, closed
-     * behind "Figures", when the resource declares one.
+     * The header widgets for a resource's list page: the stat tiles, then the chart when the resource declares one.
      *
      * @param  class-string<resource&DeclaresListKit>  $resource
      * @return list<WidgetConfiguration>
@@ -42,7 +42,7 @@ final class ListKit
     {
         $widgets = [ListKitStatsWidget::make(['resource' => $resource])];
 
-        if ($resource::listKitChart() instanceof ListKitChart) {
+        if (self::showsCharts() && $resource::listKitChart() instanceof ListKitChart) {
             $widgets[] = ListKitChartWidget::make(['resource' => $resource]);
         }
 
@@ -53,6 +53,31 @@ final class ListKit
     public static function showsStatistics(): bool
     {
         return resolve(AdminSettings::class)->show_resource_statistics;
+    }
+
+    /** Whether lists show a chart above them: the "Show charts above lists" admin setting, off until it is wanted. */
+    public static function showsCharts(): bool
+    {
+        return self::showsStatistics() && resolve(AdminSettings::class)->show_list_charts;
+    }
+
+    /**
+     * The filters that the tiles of other packages narrow a list to. The table of a list with such tiles adds them.
+     *
+     * @param  class-string<DeclaresListKit>  $resource
+     * @return list<BaseFilter>
+     */
+    public static function addedFilters(string $resource): array
+    {
+        $filters = [];
+
+        foreach (app()->tagged(ListTileExtender::TAG) as $extender) {
+            if ($extender instanceof ListTileExtender) {
+                $filters = [...$filters, ...$extender->filters($resource)];
+            }
+        }
+
+        return $filters;
     }
 
     /**
@@ -142,6 +167,32 @@ final class ListKit
     public static function listUrl(string $resource, array $filters = []): string
     {
         return $resource::getUrl('index', $filters === [] ? [] : ['filters' => $filters]);
+    }
+
+    /**
+     * The list query for the one site a list is narrowed to, or for every site this person may see. Figures above a
+     * list that shows one site count that site.
+     *
+     * @internal Used by the kit's widgets; not part of the kit's API.
+     *
+     * @param  Builder<Model>  $query
+     * @return Builder<Model>
+     */
+    public static function forSite(Builder $query, ?int $siteId): Builder
+    {
+        return $siteId === null ? $query : $query->where($query->qualifyColumn('site_id'), $siteId);
+    }
+
+    /**
+     * The filter state that keeps a tile's list on the chosen site.
+     *
+     * @internal Used by the kit's widgets; not part of the kit's API.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function siteFilter(?int $siteId): array
+    {
+        return $siteId === null ? [] : ['site_id' => ['value' => (string) $siteId]];
     }
 
     /**

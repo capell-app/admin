@@ -4,21 +4,23 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Actions\Pages;
 
+use Capell\Admin\Support\Notifications\FailureReason;
 use Capell\Core\Actions\SetupPageUrlsAction;
 use Capell\Core\Contracts\Pageable;
 use Capell\Core\Contracts\Redirects\BatchRedirectUrlRecorder;
 use Capell\Core\Contracts\Redirects\RedirectUrlRecorder;
 use Capell\Core\Data\Redirects\RedirectUrlRecordData;
 use Capell\Core\Enums\UrlTypeEnum;
+use Capell\Core\Exceptions\PageTreeBusyException;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
+use Capell\Core\Support\PageTree\PageTreeLock;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\Redirects\PageUrlKey;
 use Capell\Core\Support\Url\PageUrlRewriteContext;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Auth\User;
-use Illuminate\Support\Facades\DB;
 use Lorisleiva\Actions\Concerns\AsFake;
 use Lorisleiva\Actions\Concerns\AsObject;
 use Throwable;
@@ -63,9 +65,10 @@ class BulkMovePagesAction
 
         // Wrap the whole batch in a single transaction so a mid-batch failure
         // rolls back every earlier move — no half-applied state on the public
-        // frontend (which would silently break routing for affected pages).
+        // frontend (which would silently break routing for affected pages). It
+        // takes its turn before it reads anything.
         try {
-            DB::transaction(function () use (
+            PageTreeLock::run((new Page)->getConnection(), function () use (
                 $pages,
                 $newParent,
                 $actor,
@@ -104,11 +107,14 @@ class BulkMovePagesAction
                     }
                 }
             });
+        } catch (PageTreeBusyException $pageTreeBusyException) {
+            // It never got its turn. The window stays open with the chosen page, so one more click moves them.
+            throw $pageTreeBusyException;
         } catch (Throwable $throwable) {
             $failedAt = [
                 'id' => $currentPage instanceof Page ? (int) $currentPage->getKey() : 0,
                 'name' => $currentPage instanceof Page ? (string) $currentPage->getAttribute('name') : '',
-                'reason' => $throwable->getMessage(),
+                'reason' => FailureReason::of($throwable)->sentence,
             ];
             $movedCount = 0; // transaction rolled back; nothing actually moved
             $redirectCount = 0;

@@ -30,12 +30,18 @@ class AdminSettings extends Settings implements SettingsContract, SettingsSchema
 
     public bool $show_resource_statistics = true;
 
+    /** Charts above the lists of the admin. Off until somebody wants them. */
+    public bool $show_list_charts = false;
+
     public bool $show_page_list_urls = true;
 
     public bool $enable_header_navigation_tree = true;
 
     /** Ask the public package list for newer versions. Off until the owner turns it on. */
     public bool $check_for_updates = false;
+
+    /** Somebody answered "Tell us how it went" or closed it, so nobody on this installation is asked again. */
+    public bool $how_it_went_closed = false;
 
     /**
      * Header items switched on or off site-wide, keyed by AdminHeaderItemEnum value or a package's

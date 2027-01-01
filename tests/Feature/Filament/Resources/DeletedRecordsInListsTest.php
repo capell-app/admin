@@ -333,7 +333,7 @@ it('does not delete a page the site needs, on a new or an existing site', functi
     $page = Page::factory()->withTranslations()->type($blueprint)->createOne();
 
     Livewire::test(ListPages::class)->filterTable('system_pages', true)->callAction(TestAction::make('delete')->table($page))
-        ->assertNotified(__('capell-admin::message.page_not_deletable'));
+        ->assertNotified(__('capell-admin::message.page_not_deletable', ['name' => e($page->name)]));
     expect($page->fresh()->trashed())->toBeFalse();
 })->with(['notFoundPageType', 'maintenancePageType']);
 
@@ -569,7 +569,7 @@ it('refuses the whole restore cascade when a related page is denied', function (
     $component = restoreInList($selected);
 
     expect(Page::onlyTrashed()->whereKey([$parent->id, $child->id, $sibling->id])->count())->toBe(3);
-    $component->assertNotified(__('capell-admin::message.restore_cascade_denied'));
+    $component->assertNotified(__('capell-admin::outcome.restored.not', ['name' => e($selected->name)]));
 })->with(['child', 'ancestor', 'sibling']);
 
 it('restores an authorised cascade without requiring permission for independent trash in the same second', function (): void {
@@ -687,30 +687,38 @@ it('collects the exact restore cascade across independent ancestor deletion oper
         ->and($grandchild->fresh()->trashed())->toBeFalse();
 });
 
-it('collects a deep restore cascade with one descendant query', function (): void {
-    $root = Page::factory()->createOne();
-    $selected = $root;
-    $ids = [$root->id];
-    for ($depth = 0; $depth < 8; $depth++) {
-        $child = Page::factory()->createOne(['site_id' => $root->site_id, 'blueprint_id' => $root->blueprint_id, 'layout_id' => $root->layout_id]);
-        $child->appendToNode($selected)->save();
-        $selected = $child;
-        $ids[] = $child->id;
-    }
+it('collects a deep restore cascade in as many queries as a shallow one', function (): void {
+    $queriesFor = function (int $levels): int {
+        $root = Page::factory()->createOne();
+        $selected = $root;
+        $ids = [$root->id];
+        for ($depth = 0; $depth < $levels; $depth++) {
+            $child = Page::factory()->createOne(['site_id' => $root->site_id, 'blueprint_id' => $root->blueprint_id, 'layout_id' => $root->layout_id]);
+            $child->appendToNode($selected)->save();
+            $selected = $child;
+            $ids[] = $child->id;
+        }
 
-    $root->refresh()->delete();
-    $selected->refresh();
-    DB::enableQueryLog();
-    DB::flushQueryLog();
-    try {
-        $collected = CollectPageRestoreCascadeIdsAction::run($selected);
-        $queries = DB::getQueryLog();
-    } finally {
-        DB::disableQueryLog();
-    }
+        $root->refresh()->delete();
+        $selected->refresh();
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+        try {
+            $collected = CollectPageRestoreCascadeIdsAction::run($selected);
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+        }
 
-    expect($collected)->toEqualCanonicalizing($ids)
-        ->and($queries)->toHaveCount(2);
+        expect($collected)->toEqualCanonicalizing($ids);
+
+        return count($queries);
+    };
+
+    $shallow = $queriesFor(2);
+
+    expect($shallow)->toBeGreaterThan(0)
+        ->and($queriesFor(8))->toBe($shallow);
 });
 
 it('retries a deadlocked restore after rereading the selected page and propagates other query failures', function (bool $deadlock): void {
@@ -878,3 +886,9 @@ it('withholds inaccessible historical descendants without disclosing their exist
         ->and($parent->fresh()->trashed())->toBeFalse()
         ->and($child->fresh()->trashed())->toBeTrue();
 })->group('restore-review');
+
+it('keeps the capital of a German noun when a list of deleted records is empty', function (): void {
+    app()->setLocale('de');
+
+    deletedIn(ListPages::class)->assertSee('Keine gelöschten Seiten');
+});

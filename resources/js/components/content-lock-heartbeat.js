@@ -1,3 +1,6 @@
+import { personOfPage } from '../filament/person-of-page.js'
+import { contentOf, printOfWords } from '../filament/words.js'
+
 // Only for read-only actions (opening history, say): never mark a control that changes the page.
 const CONTENT_LOCK_EXEMPT_SELECTOR = '[data-capell-content-lock-exempt]'
 
@@ -16,39 +19,12 @@ const CONTENT_LOCK_CONTROL_SELECTOR = [
 // One failed check is often a blip, so the editor only stops for the second in a row.
 const FAILED_CHECKS_BEFORE_LOCK = 2
 
-// The form without what is no change of the person's: empty settings the text editors fill in, the
-// open tab, and the times the page and its languages were last saved. The order of blocks and
-// files counts, the order of the settings of one block does not. The page editor compares its form in the same
-// way before it autosaves (page-editor-autosave.blade.php, EditPage::contentOf).
-function contentOf(value, path = []) {
-    if (value === null || typeof value !== 'object') return value ?? null
-    if (Array.isArray(value))
-        return value
-            .map((item, index) => contentOf(item, [...path, index]))
-            .filter((item) => item !== null)
+// The page draws this part of itself again after a button, and what starts then must know that the page was let go.
+const letGoOn = new Map()
+const letGoOf = (screen) => {
+    if (!letGoOn.has(screen)) letGoOn.set(screen, { is: false, hash: null })
 
-    const isSavedAt = (key) =>
-        key === 'updated_at' &&
-        (path.length === 0 || (path.length === 2 && path[0] === 'translations'))
-    // Blocks, rows and files are kept under a key each, in their order.
-    const isList = Object.entries(value).every(
-        ([key, item]) =>
-            (item !== null && typeof item === 'object') ||
-            /^[0-9a-f-]{36}$/i.test(key),
-    )
-    const keys = isList ? Object.keys(value) : Object.keys(value).sort()
-    const kept = {}
-    for (const key of keys) {
-        if (key === 'activeTab' || key.endsWith('_choosing') || isSavedAt(key))
-            continue
-        const item = contentOf(value[key], [...path, key])
-        if (item !== null) kept[key] = item
-    }
-    if (['doc', 'paragraph'].includes(value.type) && !kept.content?.length)
-        return null
-    if (kept.attrs && Object.keys(kept.attrs).length === 0) delete kept.attrs
-
-    return Object.keys(kept).length > 0 ? kept : []
+    return letGoOn.get(screen)
 }
 
 export default function capellContentLockHeartbeat(config) {
@@ -76,6 +52,9 @@ export default function capellContentLockHeartbeat(config) {
         // The page editor reopens with the copy its last visit left; other editors do not autosave.
         offersOwnCopy: Boolean(config.offersOwnCopy),
         pageVersion: config.pageVersion ?? null,
+        keptOnServerAt: config.keptOnServerAt ?? null,
+        keptOnServerPrint: config.keptOnServerPrint ?? null,
+        keptOnServerTab: config.keptOnServerTab ?? null,
         localDraftOlderMessage: config.localDraftOlderMessage ?? '',
         localDraftOwnOlderMessage: config.localDraftOwnOlderMessage ?? '',
         autosavedHash: null,
@@ -94,6 +73,7 @@ export default function capellContentLockHeartbeat(config) {
         localDraftGeneration: 0,
         recoveredDraftKey: null,
         recoveredDraftRaw: null,
+        recoveredDraftOrigin: { version: null, tab: null, recordSavedAt: null },
         formSelector: config.formSelector ?? '#form',
         localDraftDebounceMs: config.localDraftDebounceMs ?? 750,
         localDraftTtlMs: config.localDraftTtlMs ?? 86400000,
@@ -130,11 +110,16 @@ export default function capellContentLockHeartbeat(config) {
         canRequestTakeover: Boolean(config.initialConflict),
         released: false,
         keepsLock: false,
+        // Sent for review: the page is let go until something is typed here again.
+        letGo: { is: false, hash: null },
+        isGone: false,
+        heartbeatUnderWay: null,
         draftsCleared: false,
         requestHookCleanup: null,
 
         init() {
             this.initialDataHash = this.dataHash()
+            if (this.$wire?.$id) this.letGo = letGoOf(this.$wire.$id)
             this.lastDurableDataHash = this.initialDataHash
             this.setAsideOwnCopy()
             this.localDraft = this.readStoredLocalDraft()
@@ -189,6 +174,7 @@ export default function capellContentLockHeartbeat(config) {
                                 ),
                             )
                         this.queueLocalDraft()
+                        this.holdAgainIfChanged()
                         this.heartbeat()
                     })
                 })
@@ -216,6 +202,11 @@ export default function capellContentLockHeartbeat(config) {
 
             this.heartbeat()
             this.startHeartbeat()
+
+            // An answer that leads to the sign-in screen says the same as a refused one.
+            window.addEventListener('capell-signed-out', () =>
+                this.handleSessionGone(),
+            )
 
             // Release only when the page really goes: beforeunload also fires
             // when the editor starts to close the tab and then chooses to stay.
@@ -251,7 +242,12 @@ export default function capellContentLockHeartbeat(config) {
                 return
             }
 
-            const queueDraft = () => this.queueLocalDraft()
+            const queueDraft = (event) => {
+                this.queueLocalDraft()
+                // A field that a script draws again sends these as well, and nobody typed in it.
+                if (event?.isTrusted) this.holdAgain()
+                else this.holdAgainIfChanged()
+            }
 
             this.form.addEventListener('input', queueDraft)
             this.form.addEventListener('change', queueDraft)
@@ -315,20 +311,33 @@ export default function capellContentLockHeartbeat(config) {
             this.logoutForm.addEventListener('submit', this.logoutSubmitHandler)
         },
 
+        // Somebody else who signs in in this browser neither takes the lock nor opens the editor again.
+        personHeader() {
+            const person = personOfPage()
+
+            return person ? { 'X-Capell-Person': person } : {}
+        },
+
         heartbeat() {
-            if (this.released || this.heartbeatUrl === '') {
+            if (
+                this.isGone ||
+                this.released ||
+                this.letGo.is ||
+                this.heartbeatUrl === ''
+            ) {
                 return
             }
 
             const requestId = ++this.heartbeatRequestId
 
-            window
+            this.heartbeatUnderWay = window
                 .fetch(this.heartbeatUrl, {
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: {
                         Accept: 'application/json',
                         'X-CSRF-TOKEN': this.csrfToken,
+                        ...this.personHeader(),
                     },
                 })
                 .then((response) => {
@@ -457,6 +466,9 @@ export default function capellContentLockHeartbeat(config) {
         },
 
         destroy() {
+            // Its checks would hold the page for a tab that has let it go, or has left it.
+            this.isGone = true
+            this.stop()
             if (typeof this.requestHookCleanup === 'function')
                 this.requestHookCleanup()
             this.requestHookCleanup = null
@@ -466,7 +478,8 @@ export default function capellContentLockHeartbeat(config) {
             if (
                 this.timer !== null ||
                 this.heartbeatUrl === '' ||
-                this.released
+                this.released ||
+                this.letGo.is
             ) {
                 return
             }
@@ -838,7 +851,7 @@ export default function capellContentLockHeartbeat(config) {
                             data,
                             savedAt: Date.now(),
                             revision: this.draftRevision(),
-                            pageVersion: this.pageVersionNow(),
+                            ...this.originOfWords(),
                             autosaved:
                                 this.dataHash(data) === this.autosavedHash,
                         }),
@@ -972,6 +985,7 @@ export default function capellContentLockHeartbeat(config) {
                 if (!storage) return null
                 const prefix = `${this.localDraftStorageKey}:`
                 const candidates = []
+                const offeredByServer = []
                 for (let index = 0; index < storage.length; index++) {
                     const key = storage.key(index)
                     if (
@@ -1001,15 +1015,25 @@ export default function capellContentLockHeartbeat(config) {
                         this.isStored(draft)
                     )
                         continue
-                    candidates.push({ key, raw, draft })
+                    if (this.isOfferedByServer(draft)) offeredByServer.push(key)
+                    else candidates.push({ key, raw, draft })
                 }
-                candidates.sort(
+                offeredByServer.forEach((key) => storage.removeItem(key))
+                const offered = this.withoutEarlierCopies(storage, candidates)
+                offered.sort(
                     (left, right) =>
-                        left.draft.savedAt - right.draft.savedAt ||
+                        (left.draft.savedAt - right.draft.savedAt) *
+                            (this.offersOwnCopy ? -1 : 1) ||
                         left.key.localeCompare(right.key),
                 )
-                if (candidates.length === 0) return null
-                const { pageVersion } = candidates[0].draft
+                this.sayWhoAsksFirst(offered[0]?.draft.savedAt ?? null)
+                if (offered.length === 0) return null
+                const { pageVersion } = offered[0].draft
+                this.recoveredDraftOrigin = {
+                    version: pageVersion ?? null,
+                    tab: offered[0].draft.tab ?? null,
+                    recordSavedAt: offered[0].draft.recordSavedAt ?? null,
+                }
                 if (
                     typeof pageVersion === 'number' &&
                     pageVersion !== this.pageVersionNow()
@@ -1017,12 +1041,74 @@ export default function capellContentLockHeartbeat(config) {
                     this.localDraftAvailableMessage =
                         this.olderCopyMessage(pageVersion) ||
                         this.localDraftAvailableMessage
-                this.recoveredDraftKey = candidates[0].key
-                this.recoveredDraftRaw = candidates[0].raw
-                return candidates[0].draft.data
+                this.recoveredDraftKey = offered[0].key
+                this.recoveredDraftRaw = offered[0].raw
+                return offered[0].draft.data
             } catch {
                 return null
             }
+        },
+
+        // The page already offers these words from the server, or newer ones of the same tab. A copy made after that
+        // counts only when the server had said it holds the same words: otherwise it has words nobody else has.
+        isOfferedByServer(draft) {
+            if (this.keptOnServerAt === null) return false
+            if (
+                this.keptOnServerPrint !== null &&
+                printOfWords(draft.data) === this.keptOnServerPrint
+            )
+                return true
+            const isOtherTab =
+                Boolean(draft.tab && this.keptOnServerTab) &&
+                draft.tab !== this.keptOnServerTab
+
+            return (
+                !isOtherTab &&
+                draft.savedAt >= this.keptOnServerAt - 10000 &&
+                draft.savedAt <=
+                    this.keptOnServerAt + (draft.autosaved === true ? 2000 : 0)
+            )
+        },
+
+        // What a copy says of itself: the tab it was typed in, and what the page stood at when its words were begun.
+        originOfWords() {
+            return {
+                pageVersion: this.$wire?.wordsBeganOn ?? this.pageVersionNow(),
+                tab: this.$wire?.scratchDraftContext ?? null,
+                recordSavedAt: this.$wire?.wordsBeganAfterSaveAt ?? null,
+            }
+        },
+
+        // One tab can leave more than one copy, and only its last words are asked about.
+        withoutEarlierCopies(storage, candidates) {
+            return candidates.filter(({ key, draft }) => {
+                const isEarlier =
+                    Boolean(draft.tab) &&
+                    candidates.some(
+                        (other) =>
+                            other.draft.tab === draft.tab &&
+                            other.draft.savedAt > draft.savedAt,
+                    )
+                if (isEarlier) storage.removeItem(key)
+                return !isEarlier
+            })
+        },
+
+        // The server and this browser can each hold words. One question at a time, for the newer ones first.
+        sayWhoAsksFirst(savedAt) {
+            if (!this.offersOwnCopy) return
+            const page = window.document?.documentElement
+            if (!page) return
+            const isAsked = savedAt !== null && this.keptOnServerAt !== null
+            const isBrowsers = savedAt > this.keptOnServerAt
+            page.classList.toggle(
+                'capell-browser-asks-first',
+                isAsked && isBrowsers,
+            )
+            page.classList.toggle(
+                'capell-server-asks-first',
+                isAsked && !isBrowsers,
+            )
         },
 
         // Publishing the page oneself is not somebody else's save.
@@ -1064,7 +1150,17 @@ export default function capellContentLockHeartbeat(config) {
             // The page editor's server puts the copy back, so the blocks it replaces leave the screen first.
             if (this.offersOwnCopy) {
                 // Refused, the copy is the only place these words are, so it stays and is offered again.
-                if ((await this.$wire.restoreBrowserCopy(data)) !== true) return
+                const { version, tab, recordSavedAt } =
+                    this.recoveredDraftOrigin
+                if (
+                    (await this.$wire.restoreBrowserCopy(
+                        data,
+                        version,
+                        tab,
+                        recordSavedAt,
+                    )) !== true
+                )
+                    return
             } else this.$wire.$set('data', data)
             this.restoredDraft = true
             this.$nextTick(() => {
@@ -1075,7 +1171,11 @@ export default function capellContentLockHeartbeat(config) {
 
         async discardLocalDraft() {
             if (!window.confirm(this.localDraftDiscardConfirm)) return
+            const { tab } = this.recoveredDraftOrigin
             if (await this.removeRecoveredDraft()) {
+                // The server's earlier words of that tab go first, so that they are not asked about next.
+                if (this.offersOwnCopy && tab)
+                    await this.$wire.discardBrowserCopy?.(tab)
                 this.refreshRecoveredDraft()
             } else if (!this.localDraftUnavailable) {
                 this.refreshRecoveredDraft()
@@ -1249,12 +1349,59 @@ export default function capellContentLockHeartbeat(config) {
                         data,
                         savedAt: Date.now(),
                         revision,
-                        pageVersion: this.pageVersionNow(),
+                        ...this.originOfWords(),
                     }),
                 )
             } catch {
                 this.localDraftUnavailable = true
             }
+        },
+
+        // The work is with somebody else now. This tab stays open and can be typed in, but holds the page no longer.
+        async letGoOfPage() {
+            if (this.released || this.readOnly) return
+            this.letGo.is = true
+            this.letGo.hash = this.dataHash()
+            this.heartbeatRequestId++
+            this.stop()
+            // A check that left before this takes the page again on its way, so it is answered first.
+            await this.heartbeatUnderWay
+            if (!this.letGo.is || this.releaseUrl === '') return
+            const formData = new FormData()
+            formData.append('_token', this.csrfToken)
+            const person = personOfPage()
+            if (person) formData.append('_capell_person', person)
+            await window
+                .fetch(this.releaseUrl, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/json' },
+                    body: formData,
+                })
+                .catch(() => {})
+            // Typed while the page was being let go: it is taken again after that.
+            if (!this.letGo.is) {
+                const { isGone } = this
+                this.isGone = false
+                this.heartbeat()
+                this.isGone = isGone
+            }
+        },
+
+        // Somebody types on: the page is theirs again, or the answer says who has it now.
+        holdAgain() {
+            if (this.isGone || !this.letGo.is) return
+            this.letGo.is = false
+            this.startHeartbeat()
+            this.heartbeat()
+            // It may have been saved or published meanwhile, and then they hear so before they write more.
+            this.$wire?.lookForNewerSave?.()
+        },
+
+        // A choice in a list, a tag or a picture is no typing, so the form is compared as well.
+        holdAgainIfChanged() {
+            if (this.letGo.is && this.dataHash() !== this.letGo.hash)
+                this.holdAgain()
         },
 
         // Letting go while the page reloads would let the person just taken over from have it back.
@@ -1285,6 +1432,8 @@ export default function capellContentLockHeartbeat(config) {
 
             const formData = new FormData()
             formData.append('_token', this.csrfToken)
+            const person = personOfPage()
+            if (person) formData.append('_capell_person', person)
 
             if (useBeacon && navigator.sendBeacon) {
                 navigator.sendBeacon(this.releaseUrl, formData)
@@ -1300,6 +1449,7 @@ export default function capellContentLockHeartbeat(config) {
                     headers: {
                         Accept: 'application/json',
                         'X-CSRF-TOKEN': this.csrfToken,
+                        ...this.personHeader(),
                     },
                     body: formData,
                 })

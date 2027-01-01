@@ -27,6 +27,7 @@ return [
     'open_resource' => 'Open resource',
     'package' => 'Package',
     'revert_description' => 'This will restore the recorded old values on the affected record.',
+    'revert_shows_page' => 'This page is hidden now. If you revert, visitors can see it again straight away.',
     'revert_failed' => 'Activity log entry could not be reverted',
     'revert_fields' => 'Fields to revert',
     'revert_fields_help' => 'Only selected fields will be restored. Fields that need a package-specific handler are not selectable here.',
@@ -37,7 +38,6 @@ return [
     'reverted' => 'Activity log entry reverted',
     'relation_empty_heading' => 'No activity on this record yet',
     'relation_title' => 'Activity',
-    'resource_history_description' => 'Review changes recorded for this record.',
     'skipped_fields_group' => ':reason: :fields',
     'skipped_fields_summary' => "Skipped fields:\n:groups",
     'skip_reasons' => [
@@ -53,6 +53,7 @@ return [
         'workspace_context' => 'Workspace changes must be reverted through Publishing Studio',
         'write_failed' => 'Write failed',
     ],
+    'settings_changed' => 'Settings changed: :settings',
     'statuses' => [
         'created' => 'Created',
         'deleted' => 'Deleted',
@@ -67,6 +68,11 @@ return [
     'source' => 'Show',
     'source_all' => 'People and system',
     'source_people' => 'People',
+    'source_everything' => 'Everything',
+    'language_added' => ':language added',
+    'language_removed' => ':language removed',
+    'nobody_yet' => 'Nobody has changed anything here yet.',
+    'show_older' => 'Show older',
     'tiles' => [
         'today' => 'Today',
         'mine' => 'Mine',

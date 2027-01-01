@@ -13,7 +13,6 @@ use Capell\Admin\Filament\Concerns\HasConfiguredTable;
 use Capell\Admin\Filament\Concerns\HasNavigationBadge;
 use Capell\Admin\Filament\Concerns\Validate\LayoutValidation;
 use Capell\Admin\Filament\Contracts\ValidatesDelete;
-use Capell\Admin\Filament\RelationManagers\ActivityHistoryRelationManager;
 use Capell\Admin\Filament\Resources\Layouts\Pages\CreateLayout;
 use Capell\Admin\Filament\Resources\Layouts\Pages\EditLayout;
 use Capell\Admin\Filament\Resources\Layouts\Pages\ListLayouts;
@@ -23,7 +22,11 @@ use Capell\Admin\Filament\Resources\Layouts\Tables\LayoutsTable;
 use Capell\Admin\Filament\Resources\SiteScopedResource;
 use Capell\Admin\Support\Search\AppliesNameSearchRelevance;
 use Capell\Core\Models\Layout;
+use Capell\Core\Support\Permissions\SharedLayoutUse;
+use Filament\Facades\Filament;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Auth\Access\Response;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -66,6 +69,33 @@ class LayoutResource extends SiteScopedResource implements ValidatesDelete
         }
 
         return parent::shouldRegisterNavigation();
+    }
+
+    /** A shared layout that is closed because of other sites says so, where a plain refusal would leave the person guessing. */
+    #[Override]
+    public static function getAuthorizationResponse(string|UnitEnum $action, ?Model $record = null): Response
+    {
+        $response = parent::getAuthorizationResponse($action, $record);
+        $actor = Filament::auth()->user();
+        $ability = match (true) {
+            $action instanceof BackedEnum => (string) $action->value,
+            $action instanceof UnitEnum => $action->name,
+            default => $action,
+        };
+        $affix = match ($ability) {
+            'update', 'delete', 'restore' => $ability,
+            'forceDelete' => 'force_delete',
+            default => null,
+        };
+
+        return $response->denied()
+            && blank($response->message())
+            && is_string($affix)
+            && $record instanceof Layout
+            && $actor instanceof Authenticatable
+            && SharedLayoutUse::byAnotherSite($actor, $record, ResourceEnum::Layout->permission($affix))
+                ? Response::deny(__('capell-admin::message.layout_used_by_other_sites'))
+                : $response;
     }
 
     #[Override]
@@ -150,6 +180,12 @@ class LayoutResource extends SiteScopedResource implements ValidatesDelete
     }
 
     #[Override]
+    public static function getModelLabel(): string
+    {
+        return (string) __('capell-admin::model_labels.layout');
+    }
+
+    #[Override]
     public static function getNavigationLabel(): string
     {
         return (string) (__('capell-admin::navigation.layouts'));
@@ -175,7 +211,6 @@ class LayoutResource extends SiteScopedResource implements ValidatesDelete
     public static function getRelations(): array
     {
         return [
-            ActivityHistoryRelationManager::class,
             PagesRelationManager::class,
         ];
     }

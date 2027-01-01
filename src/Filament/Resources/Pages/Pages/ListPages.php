@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Resources\Pages\Pages;
 
 use Capell\Admin\Actions\Pages\BuildPageListingQueryAction;
-use Capell\Admin\Contracts\Extenders\PageResourceWidgetExtender;
 use Capell\Admin\Data\Reports\ReportDefinitionData;
 use Capell\Admin\Enums\ReportHomeEnum;
 use Capell\Admin\Enums\ResourceEnum;
@@ -22,21 +21,14 @@ use Capell\Admin\Filament\ListKit\ListKit;
 use Capell\Admin\Filament\Pages\Reports\AbstractReportPage;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Widgets\ListPageAlertsWidget;
-use Capell\Admin\Filament\Widgets\ResourceAlertsFilamentWidget;
 use Capell\Admin\Support\AdminSurfaceLookup;
 use Capell\Admin\Support\Schemas\AdminSchemaExtensionPipeline;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Filament\Actions\Action;
-use Filament\Actions\ActionGroup;
 use Filament\Pages\Concerns\ExposesTableToWidgets;
 use Filament\Resources\Pages\ListRecords;
-use Filament\Schemas\Components\Component;
-use Filament\Schemas\Components\Section;
-use Filament\Widgets\StatsOverviewWidget;
-use Filament\Widgets\Widget;
-use Filament\Widgets\WidgetConfiguration;
 use Illuminate\Contracts\Database\Eloquent\Builder as BuilderContract;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
@@ -102,48 +94,15 @@ class ListPages extends ListRecords implements HasPageResource, ValidatesDelete
     #[Override]
     public function getWidgetData(): array
     {
-        return [...$this->tableStateForWidgets(), 'resource' => static::getResource()];
+        return [...$this->tableStateForWidgets(), 'resource' => static::getResource(), 'chosenSiteId' => $this->chosenSiteId()];
     }
 
-    /**
-     * Setup alerts and the list's own tiles stand above the list. Charts and the panels packages
-     * add wait closed behind "Figures", so the first page of the list is in view.
-     *
-     * @param  array<class-string<Widget>|WidgetConfiguration>  $widgets
-     * @param  array<string, mixed>  $data
-     * @return array<Component|Action|ActionGroup>
-     */
-    #[Override]
-    public function getWidgetsSchemaComponents(array $widgets, array $data = []): array
+    /** The one site this list shows, by its tab or its filter, or null while it shows every site. */
+    public function chosenSiteId(): ?int
     {
-        $packageWidgets = collect(app()->tagged(PageResourceWidgetExtender::TAG))
-            ->flatMap(static fn (mixed $extender): array => $extender instanceof PageResourceWidgetExtender ? $extender->getWidgets() : [])
-            ->all();
+        $site = is_numeric($this->activeTab) ? $this->activeTab : ($this->getTableFilterState('site_id')['value'] ?? null);
 
-        $standsAbove = static function (string|WidgetConfiguration $widget) use ($packageWidgets): bool {
-            $class = $widget instanceof WidgetConfiguration ? $widget->widget : $widget;
-
-            return is_a($class, ResourceAlertsFilamentWidget::class, true)
-                || (is_a($class, StatsOverviewWidget::class, true) && ! in_array($class, $packageWidgets, true));
-        };
-
-        $components = parent::getWidgetsSchemaComponents(array_filter($widgets, $standsAbove), $data);
-        $closed = parent::getWidgetsSchemaComponents(array_filter($widgets, static fn (string|WidgetConfiguration $widget): bool => ! $standsAbove($widget)), $data);
-
-        if ($closed === []) {
-            return $components;
-        }
-
-        return [
-            ...$components,
-            Section::make(__('capell-admin::list_kit.figures'))
-                ->key('list-figures')
-                ->schema($closed)
-                ->columns($this->getHeaderWidgetsColumns())
-                ->columnSpanFull()
-                ->compact()
-                ->collapsed(),
-        ];
+        return is_numeric($site) && (int) $site > 0 ? (int) $site : null;
     }
 
     protected function shouldCacheSiteTableFilterTabs(): bool
@@ -184,7 +143,7 @@ class ListPages extends ListRecords implements HasPageResource, ValidatesDelete
         );
     }
 
-    /** Setup alerts first, then the list kit's tiles, then widgets other packages add. */
+    /** Setup alerts first, then the row of tiles, then panels other packages add. Nothing is folded away. */
     #[Override]
     protected function getHeaderWidgets(): array
     {
@@ -252,7 +211,7 @@ class ListPages extends ListRecords implements HasPageResource, ValidatesDelete
     {
         return NewPageAction::make()
             ->pageResource(static::getResource())
-            ->siteIdUsing(fn (): mixed => is_numeric($this->activeTab) ? $this->activeTab : ($this->getTableFilterState('site_id')['value'] ?? null))
+            ->siteIdUsing($this->chosenSiteId(...))
             ->languageIdUsing(fn (): mixed => $this->getTableFilterState('filter')['language_id'] ?? null);
     }
 }

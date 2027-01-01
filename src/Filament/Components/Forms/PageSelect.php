@@ -9,9 +9,11 @@ use Capell\Admin\Actions\Pages\BuildPageRelationshipCountsAction;
 use Capell\Admin\Actions\Pages\ResolvePageAvailabilityStateAction;
 use Capell\Admin\Contracts\Extenders\PageTableExtender;
 use Capell\Admin\Facades\CapellAdmin;
+use Capell\Admin\Filament\Actions\EditOptionAction;
 use Capell\Admin\Filament\Actions\HintEditAction;
 use Capell\Admin\Filament\Concerns\HasCustomSelectOption;
 use Capell\Admin\Filament\Resources\Pages\Schemas\PageForm;
+use Capell\Admin\Support\Pages\PageAddressReasons;
 use Capell\Admin\Support\Search\AppliesNameSearchRelevance;
 use Capell\Core\Actions\GetEditPageResourceUrlAction;
 use Capell\Core\Contracts\Pageable;
@@ -188,8 +190,8 @@ class PageSelect extends CapellSelect
             return PageForm::configure($schema->operation('editOption'));
         })
             ->editOptionAction(
-                fn (Action $action): Action => $action
-                    ->modalHeading(function (string $context, self $component, ?int $state): ?HtmlString {
+                fn (self $component): Action => EditOptionAction::of($component)
+                    ->modalHeading(function (self $component, ?int $state): ?HtmlString {
                         if ($state === null || $state === 0) {
                             return null;
                         }
@@ -263,14 +265,11 @@ class PageSelect extends CapellSelect
     {
         $relations = [
             'pageUrls',
+            'site.siteDomains',
             'ancestors' => fn (BuilderContract $query): BuilderContract => $query instanceof Builder
             ? $this->applyPageTableExtenders($query)
             : $query,
         ];
-
-        if ($site_id === null || $site_id === 0) {
-            $relations[] = 'site';
-        }
 
         $pageType = $this->getPageType();
 
@@ -354,6 +353,7 @@ class PageSelect extends CapellSelect
 
         $options = [];
 
+        resolve(PageAddressReasons::class)->prepare($pages);
         /** @var Collection<int, Page> $pages */
         $this->preparePageOptionLabels($pages);
         $pages->each(function (Page $page) use (&$options, $site_id): void {

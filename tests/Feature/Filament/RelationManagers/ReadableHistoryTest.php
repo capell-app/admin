@@ -11,16 +11,21 @@ use Capell\Admin\Filament\Resources\Sites\Pages\EditSite;
 use Capell\Admin\Support\Activity\Readable\ChangedValue;
 use Capell\Admin\Support\Activity\Readable\ReadableChanges;
 use Capell\Core\Models\Language;
+use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageRevision;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\Core\Support\Dates\DisplayDate;
+use Capell\Core\Tests\Support\Media\LibraryPicture;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Carbon\CarbonImmutable;
 use Filament\Actions\Testing\TestAction;
+use Illuminate\Contracts\Auth\Access\Gate as GateContract;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
+use Spatie\Activitylog\Models\Activity;
 
 uses(CreatesAdminUser::class)
     ->group('admin');
@@ -256,19 +261,20 @@ it('says which section changed instead of the fields nobody named in it', functi
 
 it('reads a change to a site the same way', function (): void {
     $site = Site::factory()->createOne(['name' => 'Harbour Café']);
-    $activity = activity()->performedOn($site)->event('updated')->withProperties([
+    Activity::query()->delete();
+    activity()->performedOn($site)->event('updated')->withProperties([
         'old' => ['name' => 'Harbour', 'meta' => ['phone' => '01234']],
         'attributes' => ['name' => 'Harbour Café', 'meta' => ['phone' => '05678', 'fax' => null]],
     ])->log('updated');
 
     $html = (string) Livewire::test(ActivityHistoryRelationManager::class, ['ownerRecord' => $site, 'pageClass' => EditSite::class])
-        ->mountTableAction('viewActivity', $activity)
-        ->instance()->getMountedAction()?->getModalContent()?->toHtml();
+        ->html();
     $changes = str($html)->before('data-technical-changes')->toString();
 
     expect($changes)->toContain(__('capell-admin::form.name'), 'Harbour', __('capell-admin::form.phone'), '05678')
         ->and(substr_count($changes, 'data-change'))->toBe(2)
-        ->and($html)->not->toContain('Fax');
+        ->and($html)->toContain('Phone number changed')
+        ->and($changes)->not->toContain('Fax');
 });
 
 it('does not take markup without words for nothing when it loads, links to or is told something', function (string $markup): void {
@@ -305,4 +311,19 @@ it('does not call it a change when the same categories keep their order under ot
     $readable = resolve(ReadableChanges::class)->from($fields, Page::class);
 
     expect($readable->changes)->toBe([])->and($readable->technical)->toBe([]);
+});
+
+it('names the library picture a version had, only to somebody who may see it', function (): void {
+    LibraryPicture::install();
+    $page = Page::factory()->createOne();
+    Media::factory()->model($page)->createOne(['name' => 'Another picture with this number']);
+    $picture = LibraryPicture::query()->create(['id' => Media::query()->max('id'), 'path' => 'lighthouse.jpg', 'name' => 'Lighthouse']);
+
+    Gate::before(static fn (mixed $user, string $ability, array $arguments): ?bool => ($arguments[0] ?? null) instanceof LibraryPicture ? true : null);
+    expect((new ChangedValue)->text('meta.image_id', $picture->getKey()))->toBe('Lighthouse');
+
+    $this->app->forgetInstance(GateContract::class);
+    Gate::clearResolvedInstances();
+    Gate::before(static fn (mixed $user, string $ability, array $arguments): ?bool => ($arguments[0] ?? null) instanceof LibraryPicture ? false : null);
+    expect((new ChangedValue)->text('meta.image_id', $picture->getKey()))->not->toContain('Lighthouse')->not->toContain('Another picture');
 });

@@ -40,6 +40,7 @@ use Capell\Admin\Filament\Widgets\Dashboard\DashboardScheduledPublishingTable;
 use Capell\Admin\Filament\Widgets\Dashboard\DashboardTopPagesTable;
 use Capell\Admin\Filament\Widgets\Dashboard\DashboardTrafficChart;
 use Capell\Admin\Filament\Widgets\Dashboard\FirstRunChecklistFilamentWidget;
+use Capell\Admin\Filament\Widgets\Dashboard\HowItWentFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\ListPagesFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\NeedsAttentionFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\RecentActivityFilamentWidget;
@@ -134,6 +135,12 @@ class CapellDashboard extends Dashboard
         UrgentSummaryWidget::class,
     ];
 
+    /** Cards with a place of their own that come and go by themselves, so no personal layout holds them. */
+    private const array PLACED_BY_THE_DASHBOARD = [
+        FirstRunChecklistFilamentWidget::class,
+        HowItWentFilamentWidget::class,
+    ];
+
     /** The groups the Edit dashboard slide-over lists widgets under, in order. */
     private const array WIDGET_GROUPS = ['work', 'content', 'performance', 'system', 'extensions'];
 
@@ -193,12 +200,7 @@ class CapellDashboard extends Dashboard
 
         // Pages setup created wait to be published: say so and offer it, without keeping anyone off the dashboard.
         if (GuidedSetup::mayPublishAwaitingSite()) {
-            Notification::make('guided-setup-awaiting-publication')
-                ->info()
-                ->title((string) __('capell-admin::setup.awaiting_publication'))
-                ->body((string) __('capell-admin::setup.awaiting_publication_body'))
-                ->actions([Action::make('publish')->label((string) __('capell-admin::setup.awaiting_publication_action'))->url(GuidedSetup::getUrl())])
-                ->send();
+            GuidedSetup::awaitingPublicationNotice()->send();
         }
     }
 
@@ -528,6 +530,11 @@ class CapellDashboard extends Dashboard
             return [];
         }
 
+        // A widget says so while it has nothing kept to show and has to work it out first. The others do not wait for it.
+        if (method_exists($widgetClass, 'loadsAlone') && $widgetClass::loadsAlone() === true) {
+            return ['lazy' => 'on-load'];
+        }
+
         return ['lazy' => 'on-load', 'lazy.bundle' => 'on-load'];
     }
 
@@ -597,11 +604,15 @@ class CapellDashboard extends Dashboard
             ...array_values(array_filter($ordered, fn (string|WidgetConfiguration $widget): bool => in_array($this->normalizeWidgetClass($widget), $setup, true))),
         ]);
 
+        // Asked once after the first publish, below the person's own work.
+        $howItWent = $this->isHomeDashboard() ? $this->getWidgetsSchemaComponents([HowItWentFilamentWidget::class]) : [];
+
         return $schema->components([
             ...($checklist === [] ? [] : [Grid::make(1)->schema($checklist)->columnSpanFull()]),
             ...$this->statusComponents(),
             ...$this->filtersContent(),
             ...($work === [] ? [$this->nothingWaitingSection()] : $this->workListRows($work)),
+            ...($howItWent === [] ? [] : [Grid::make(1)->schema($howItWent)->columnSpanFull()]),
             ...($other === [] ? [] : [Grid::make($this->getColumns())->schema($this->getWidgetsSchemaComponents($other))->columnSpanFull()]),
             ...($audience === [] && (! $readsSite || ! $this->workFirstShowsPerformance()) ? [] : [
                 Section::make(__('capell-admin::dashboard.audience_heading'))
@@ -793,8 +804,7 @@ class CapellDashboard extends Dashboard
             $ordered = array_column($indexed, 'widget');
         }
 
-        // The checklist always leads during first run, so it never also sits in the personal layout.
-        return array_values(array_filter($ordered, fn (string|WidgetConfiguration $widget): bool => $this->normalizeWidgetClass($widget) !== FirstRunChecklistFilamentWidget::class));
+        return array_values(array_filter($ordered, fn (string|WidgetConfiguration $widget): bool => ! in_array($this->normalizeWidgetClass($widget), self::PLACED_BY_THE_DASHBOARD, true)));
     }
 
     private function editWorkFirstLayoutAction(): Action
@@ -1003,7 +1013,7 @@ class CapellDashboard extends Dashboard
 
         $keys = array_values(array_map(
             $this->normalizeWidgetClass(...),
-            array_filter($this->getWidgets(), fn (string|WidgetConfiguration $widget): bool => $this->normalizeWidgetClass($widget) !== FirstRunChecklistFilamentWidget::class && $this->normalizeWidgetClass($widget)::canView()),
+            array_filter($this->getWidgets(), fn (string|WidgetConfiguration $widget): bool => ! in_array($this->normalizeWidgetClass($widget), self::PLACED_BY_THE_DASHBOARD, true) && $this->normalizeWidgetClass($widget)::canView()),
         ));
         $saved = $this->savedDashboardLayout();
 
@@ -1387,6 +1397,8 @@ class CapellDashboard extends Dashboard
             PersonalDraftsWidget::class,
             ...($editor ? [DashboardApprovalsTable::class, DashboardScheduledPublishingTable::class] : []),
             DashboardRecentChangesTable::class,
+            // Panels that extensions put here, after the person's own work. Each is drawn only where canView() allows.
+            ...CapellAdmin::getDefaultDashboardPanels(),
         ];
     }
 

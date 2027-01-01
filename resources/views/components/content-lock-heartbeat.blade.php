@@ -38,6 +38,7 @@
     x-data="capellContentLockHeartbeat(@js($config))"
     x-init="init()"
     x-on:content-lock-taken-over.window="if (Number($event.detail.pageId) === {{ $config['pageId'] }}) clearConflict()"
+    x-on:content-lock-let-go.window="if (Number($event.detail.pageId) === {{ $config['pageId'] }}) $data.letGoOfPage?.()"
     x-on:content-lock-reloading.window="if (Number($event.detail.pageId) === {{ $config['pageId'] }}) keepLockForReload()"
     x-on:page-editor-save-acknowledged.window="if (Number($event.detail.pageId) === {{ $config['pageId'] }}) markEditorSaved($event.detail.data)"
     x-on:page-scratch-context-changed.window="if (Number($event.detail.pageId) === {{ $config['pageId'] }}) changeDraftSession($event.detail.context)"
@@ -93,6 +94,7 @@
         <x-filament::callout
             x-cloak
             x-show="localDraftAvailable"
+            data-browser-copy
             role="status"
             aria-live="polite"
             color="info"
@@ -139,7 +141,11 @@
                 color="warning"
                 :icon="Heroicon::OutlinedArrowRightStartOnRectangle"
                 :heading="__('capell-admin::message.content_lock_signed_out')"
-            />
+            >
+                <x-slot name="footer">
+                    @include('capell-admin::components.content-lock-copy-text')
+                </x-slot>
+            </x-filament::callout>
 
             <x-filament::callout
                 x-show="heartbeatUnavailable && ! signedOut && pageGone"
@@ -210,36 +216,7 @@
                     >
                         {{ $config['reloadLabel'] ?? __('capell-admin::button.reload_page') }}
                     </x-filament::button>
-                    <x-filament::button
-                        color="gray"
-                        :icon="Heroicon::OutlinedClipboardDocument"
-                        x-on:click="copyText()"
-                        data-capell-copy-my-text
-                    >
-                        {{ $config['copyTextLabel'] ?? __('capell-admin::button.copy_my_text') }}
-                    </x-filament::button>
-                    <div
-                        x-cloak
-                        x-show="copiedMessage"
-                        class="w-full"
-                    >
-                        <p
-                            role="status"
-                            class="text-sm text-gray-700 dark:text-gray-300"
-                            x-text="copiedMessage"
-                        ></p>
-                        <x-filament::input.wrapper
-                            x-show="uncopiedText"
-                            class="fi-fo-textarea mt-2"
-                        >
-                            <textarea
-                                x-bind:value="uncopiedText"
-                                aria-label="{{ $config['copyTextLabel'] ?? __('capell-admin::button.copy_my_text') }}"
-                                readonly
-                                rows="6"
-                            ></textarea>
-                        </x-filament::input.wrapper>
-                    </div>
+                    @include('capell-admin::components.content-lock-copy-text')
                 </x-slot>
             </x-filament::callout>
         </div>

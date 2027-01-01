@@ -69,19 +69,24 @@ it('shows redirect import and export actions to users with the matching permissi
 it('eager loads the target page while rendering automatic redirects', function (): void {
     test()->actingAsAdmin();
 
+    // Lazy loading is only refused for models loaded together, so one redirect would prove nothing.
     $page = Page::factory()->createOne(['name' => 'Redirect target page']);
+    $otherPage = Page::factory()->recycle($page->site)->createOne(['name' => 'Other target page']);
 
-    PageUrl::factory()
-        ->site($page->site)
-        ->page($page)
-        ->redirect()
-        ->createOne();
+    $redirects = collect([$page, $otherPage])->map(
+        fn (Page $target): PageUrl => PageUrl::factory()
+            ->site($page->site)
+            ->page($target)
+            ->redirect()
+            ->createOne(),
+    );
 
     Model::preventLazyLoading();
 
     try {
         Livewire::test(ManageRedirects::class)
-            ->assertSuccessful();
+            ->assertSuccessful()
+            ->assertCanSeeTableRecords($redirects);
     } finally {
         Model::preventLazyLoading(false);
     }
@@ -216,14 +221,27 @@ it('mounts the create redirect action with query string defaults', function (): 
 it('ignores blank create redirect query string values', function (): void {
     test()->actingAsAdmin();
 
-    test()->get(ManageRedirects::getUrl([
+    $site = Site::factory()->withTranslations()->createOne();
+
+    $query = [
         'create_redirect' => true,
         'site_id' => 0,
         'language_id' => 0,
         'url' => '',
         'target_url' => '',
-    ]))
-        ->assertOk();
+    ];
+
+    test()->get(ManageRedirects::getUrl($query))->assertOk();
+
+    // The form opens as it does without a query string: on the site it offers first.
+    Livewire::withQueryParams($query)
+        ->test(ManageRedirects::class)
+        ->assertActionMounted(CreateAction::class)
+        ->assertActionDataSet([
+            'site_id' => $site->id,
+            'url' => null,
+            'target_url' => null,
+        ]);
 });
 
 it('does not open the create modal without an explicit redirect handoff', function (): void {
@@ -353,6 +371,10 @@ it('applies the matching filter for a saved link to a former tab', function (str
 ]);
 
 it('renders no tiles or hits chart on the list while resource statistics are switched off', function (): void {
+    $settings = resolve(AdminSettings::class);
+    $settings->show_list_charts = true;
+    $settings->save();
+
     test()->actingAsAdmin();
     Livewire::withoutLazyLoading();
     PageUrl::factory()->redirect()->createOne();
@@ -384,6 +406,10 @@ it('keeps the filters collapsed above the list until opened', function (): void 
 });
 
 it('charts the last 30 days of redirect hits with empty days as zero, counting only the sites the actor may see', function (): void {
+    $settings = resolve(AdminSettings::class);
+    $settings->show_list_charts = true;
+    $settings->save();
+
     Permission::findOrCreate('ViewAny:PageUrl');
     Cache::flush();
     $this->travelTo(CarbonImmutable::parse('2026-12-08 12:00:00', 'UTC'));

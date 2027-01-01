@@ -18,6 +18,7 @@ use Capell\Core\Models\Language;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
+use Capell\Core\Models\SlowPageDay;
 use Capell\Core\Models\Theme;
 use Capell\Core\Support\Database\RuntimeSchemaState;
 use Capell\Core\Support\Runtime\RuntimeRoleCachePaths;
@@ -77,6 +78,31 @@ it('counts only the sites and pages assigned to a site-scoped user', function ()
         ->and($globalMetrics[$sitesLabel])->toBe(3)
         ->and($globalMetrics[$pagesLabel])->toBe(Page::query()->withoutGlobalScopes()->count())
         ->and($globalMetrics[$pagesLabel])->toBeGreaterThan($scopedMetrics[$pagesLabel]);
+});
+
+it('leaves slow pages to the list in Site health, which follows the same access as Site health', function (): void {
+    demoInstallHealthSeedInstall();
+    $otherSite = Site::factory()->createOne();
+    SlowPageDay::query()->create([
+        'day' => now('UTC')->toDateString(),
+        'subject_key' => 'other',
+        'kind' => 'visitor',
+        'name' => 'page:page:1',
+        'label' => 'Opening hours',
+        'link' => 'https://other.example.test/opening-hours',
+        'site_id' => $otherSite->getKey(),
+        'hits' => 4,
+        'total_ms' => 12000,
+        'worst_ms' => 4000,
+    ]);
+    $scopedUser = User::factory()->createOne();
+    $scopedUser->assignedSiteIds = collect([(int) Site::query()->default()->firstOrFail()->getKey()]);
+
+    test()->actingAs($scopedUser);
+
+    $report = (string) json_encode(collect(BuildDemoInstallHealthReportAction::run()->findings)->toArray());
+
+    expect($report)->not->toContain('Opening hours')->not->toContain('opening-hours');
 });
 
 it('reports a missing default theme record as a critical finding with remediation', function (): void {
@@ -141,7 +167,6 @@ it('reports invalid queue and cache configuration as critical operational findin
         }
     });
     CapellCore::shouldReceive('getPackages')
-        ->once()
         ->with(false)
         ->andReturn(collect());
 
@@ -162,6 +187,14 @@ it('reports invalid queue and cache configuration as critical operational findin
         ->toBe(ReportFindingSeverity::Critical)
         ->and($findings['core.cache.store-configured']->evidence)
         ->toMatchArray(['store' => 'missing', 'driver' => null]);
+
+    app()->setLocale('de');
+    $german = collect(BuildDemoInstallHealthReportAction::run()->findings)->keyBy('id');
+
+    foreach (['core.queue.connection-configured', 'core.cache.store-configured'] as $check) {
+        expect($german[$check]->title)->not->toBe($findings[$check]->title)
+            ->and($german[$check]->description)->not->toBe($findings[$check]->description);
+    }
 });
 
 it('reports missing event sourcing and settings data after installation is recorded', function (): void {

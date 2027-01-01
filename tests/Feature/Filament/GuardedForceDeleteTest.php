@@ -22,7 +22,8 @@ beforeEach(function (): void {
 });
 
 it('blocks permanent layout deletion while pages still use it', function (bool $bulk, bool $trashed): void {
-    $layout = Layout::factory()->createOne();
+    // A name with an apostrophe: notices show names as typed, so the message holds it escaped.
+    $layout = Layout::factory()->createOne(['name' => "Editor's layout"]);
     $page = Page::factory()->createOne(['layout_id' => $layout->id]);
     if ($trashed) {
         $page->delete();
@@ -35,11 +36,11 @@ it('blocks permanent layout deletion while pages still use it', function (bool $
             ->filterTable('trashed', true)
             ->selectTableRecords([$layout])
             ->callAction(TestAction::make(ForceDeleteBulkAction::class)->table()->bulk())
-            ->assertNotified($trashed ? __('capell-admin::message.content_graph_delete_blocked') : __('capell-admin::message.layout_not_deletable', ['name' => $layout->name]));
+            ->assertNotified($trashed ? __('capell-admin::message.content_graph_delete_blocked') : __('capell-admin::message.layout_not_deletable', ['name' => e($layout->name)]));
     } else {
         Livewire::test(EditLayout::class, ['record' => $layout->getRouteKey()])
             ->callAction(ForceDeleteAction::class)
-            ->assertNotified($trashed ? __('capell-admin::message.content_graph_delete_blocked') : __('capell-admin::message.layout_not_deletable', ['name' => $layout->name]));
+            ->assertNotified($trashed ? __('capell-admin::message.content_graph_delete_blocked') : __('capell-admin::message.layout_not_deletable', ['name' => e($layout->name)]));
     }
 
     expect(Layout::withTrashed()->find($layout->id))->not->toBeNull();
@@ -88,7 +89,7 @@ it('can permanently delete an unused layout', function (bool $bulk): void {
     expect(Layout::withTrashed()->find($layout->id))->toBeNull();
 })->with(['single' => false, 'bulk' => true]);
 
-it('blocks the entire bulk selection when an individual record is not authorised', function (): void {
+it('keeps a layout the person may not delete for good, and says so, when several are selected', function (): void {
     $layouts = Layout::factory()->count(2)->create();
     $layouts->each->delete();
 
@@ -104,7 +105,7 @@ it('blocks the entire bulk selection when an individual record is not authorised
         ->filterTable('trashed', true)
         ->selectTableRecords($layouts)
         ->callAction(TestAction::make(ForceDeleteBulkAction::class)->table()->bulk())
-        ->assertForbidden();
+        ->assertNotified();
 
-    expect(Layout::withTrashed()->whereKey($layouts->modelKeys())->count())->toBe(2);
+    expect(Layout::withTrashed()->whereKey($layouts->modelKeys())->pluck('id')->all())->toBe([$layouts->last()->id]);
 });

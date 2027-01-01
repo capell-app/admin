@@ -7,6 +7,7 @@ namespace Capell\Admin\Filament\Components\Forms\Page;
 use Capell\Admin\Actions\Pages\BuildPageRelationshipCountsAction;
 use Capell\Admin\Contracts\Extenders\PageTableExtender;
 use Capell\Admin\Data\Configurators\ConfiguratorContextData;
+use Capell\Admin\Filament\Components\Forms\FormattedHeading;
 use Capell\Admin\Filament\Components\Forms\SlugInput;
 use Capell\Admin\Filament\Components\Forms\TitleWithSlugInput as BaseTitleWithSlugInput;
 use Capell\Admin\Filament\Components\Forms\TranslationLanguageSelect;
@@ -24,11 +25,13 @@ use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
+use Capell\Core\Support\Content\PageHeading;
 use Capell\Core\Support\PageTree\PageFamily;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\Core\Support\TableName;
 use Closure;
 use Filament\Actions\Action;
+use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Component;
@@ -54,6 +57,8 @@ class TitleWithSlugInput
 
     public static function makeForContext(Schema $schema, ?ConfiguratorContextData $context = null): Grid
     {
+        $heading = new FormattedHeading('title', 'meta.' . PageHeading::TITLE_KEY);
+
         return Grid::make(3)
             ->columnSpan(1)
             ->key('page-title-with-slug-input-wrapper')
@@ -163,6 +168,8 @@ class TitleWithSlugInput
                             $set($namePath, $state);
                         }
                     },
+                    // With a formatted heading beside it, a changed title says at once that the words differ.
+                    titleFieldWrapper: static fn (TextInput $title): TextInput => $title->live(onBlur: true, condition: static fn (Get $get): bool => $heading->isFormatted($get)),
                     slugLabel: (string) __('capell-admin::form.page_address'),
                     slugRules: [
                         fn (SlugInput $component, ?Translation $record): Closure => function (string $attribute, mixed $value, Closure $fail) use ($component, $record): void {
@@ -205,6 +212,9 @@ class TitleWithSlugInput
                                 ? ($page?->getKey() ?? $baseRecord?->getKey())
                                 : null;
 
+                            // A copy of this page that an extension keeps beside it has the same address and is no other page.
+                            $uuid = $id !== null ? (($page instanceof Model ? $page : $baseRecord)?->getAttributes()['uuid'] ?? null) : null;
+
                             /** @var list<int> $pageIds */
                             $pageIds = SiteAccess::current()->query($model)
                                 ->select($modelId)
@@ -230,6 +240,12 @@ class TitleWithSlugInput
                                     $id,
                                     fn (Builder $query): Builder => $query->where($modelId, '!=', $id),
                                 )
+                                ->when(
+                                    $uuid,
+                                    fn (Builder $query): Builder => $query->where(
+                                        fn (Builder $query): Builder => $query->whereNull(resolve($model)->qualifyColumn('uuid'))->orWhere(resolve($model)->qualifyColumn('uuid'), '!=', $uuid),
+                                    ),
+                                )
                                 ->pluck($modelId)
                                 ->all();
 
@@ -243,7 +259,9 @@ class TitleWithSlugInput
                             self::completeAddress($schema, $get, $set, $record);
                         }
                     },
-                    slugRuleRegex: '/^[a-z0-9\-\_]|\/*$/',
+                    // What an address is made of: letters, numbers, hyphens, dots, slashes and `*`.
+                    slugRuleRegex: '~^[^\s<>"\'`\\\\?#]+$~u',
+                    slugRuleMessage: (string) __('capell-admin::form.page_address_format'),
                     urlVisitLinkVisible: fn (?Translation $record, LivewireComponent $livewire): bool => self::visitorsCanOpen($record, $livewire),
                     // urlVisitLinkIcon: 'heroicon-o-eye'
                     required: fn (Component $component): bool => TranslationsRepeater::requiresTitleFor($component),
@@ -254,8 +272,15 @@ class TitleWithSlugInput
                         'class' => 'page-title-with-slug-input',
                     ])
                     ->columnSpan(fn (Component $component): array => ['default' => 1, 'lg' => ((int) RawState::of($component, 'language_id')) !== 0 ? 3 : 2])
+                    ->key('page-title')
                     ->registerActions(self::resolveExtenderActions())
-                    ->afterLabel(fn (FusedGroup $component): ?Schema => self::resolveAfterLabelSchema($component)),
+                    ->afterLabel(fn (FusedGroup $component): array => [
+                        ...(self::resolveAfterLabelSchema($component)?->getComponents(withActions: true, withHidden: true) ?? []),
+                        ...$heading->afterLabel(),
+                    ])
+                    ->belowContent($heading->belowContent()),
+
+                $heading->field(),
 
                 TranslationLanguageSelect::make()
                     ->dehydratedWhenHidden()

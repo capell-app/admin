@@ -3,14 +3,15 @@
     there is something to preview and an extension can draw it.
 
     What is typed is kept for this person alone a few seconds after they stop, or at once when they leave the text box
-    or the tab. Nobody hears of it: it is offered when they come back without having saved.
+    or the tab. A small line says when that was, or that it was not kept. It is offered when they come back without
+    having saved.
 
     Typing fires an input event. Another choice in a list, a tag or a picture taken away, a format and what TinyMCE types
     in its own frame do not. So the form is looked at when it changes and after every answer of the server, and there is
     something to keep when the server says that its own form is not kept as it stands (EditPage::$isFormKept), or when
     the form here differs from that one. Nothing about earlier answers is remembered here: a button, a save that is undone
     and a save in the same request as an autosave each made such a memory wrong. A tab that is opened and the empty
-    settings a text editor fills in are no change, as on the server (EditPage::contentOf).
+    settings a text editor fills in are no change, as on the server (FormContent).
 
     When a busy database refuses the words, they are only in this window. The server says so in a message, and they are
     tried again a little later. "Saved" is only true for what was typed before it, so that message goes once something
@@ -22,6 +23,7 @@
         isNewer: false,
         isRepeat: false,
         stopListening: null,
+        whenLeft: null,
         timer: null,
         asked: null,
         isTyped: false,
@@ -186,6 +188,7 @@
         },
         destroy() {
             this.stopListening?.()
+            window.removeEventListener('pagehide', this.whenLeft)
         },
         flush() {
             if (this.timer === null) {
@@ -218,11 +221,19 @@
                             $wire.notSavedBecauseOf || $wire.wordsAreNotKept,
                         )
 
+                        this.$dispatch('capell-work-kept')
+
                         if ($wire.wordsAreNotKept) {
                             this.saveSoon(15000)
                         }
                     },
-                    () => {},
+                    () => {
+                        this.$dispatch('capell-work-not-kept')
+
+                        if (this.timer === null) {
+                            this.saveSoon(15000)
+                        }
+                    },
                 )
         },
     }"
@@ -236,6 +247,9 @@
             'visibilitychange',
             () => document.visibilityState === 'hidden' && flush(),
         )
+        // A tab that closes does not send what is still on its way.
+        whenLeft = () => (timer !== null || unsaved) && window.capellKeepWordsOnLeave?.($wire, 'autosave', true)
+        window.addEventListener('pagehide', whenLeft)
         $wire.$watch('data', () => formChanged())
         $wire.$watch('wordsAreNotKept', (areNotKept) => {
             unsaved = areNotKept
@@ -287,3 +301,7 @@
         </span>
     @endif
 </div>
+<x-capell-admin::kept-work-line
+    :kept="$kept"
+    :problem="$problem"
+/>

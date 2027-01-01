@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Http\Middleware\RequireSamePersonAsPage;
 use Capell\Admin\Http\Middleware\SetSitePermissionScope;
 use Capell\Admin\Tests\Fixtures\RetainedDraftSubclassPage;
 use Capell\Core\Models\ContentLock;
@@ -80,9 +81,24 @@ it('uses the resolved content site for permission scope instead of a caller supp
     $page = Page::factory()->createOne();
     test()->actingAsRole('panel_user');
     Gate::before(fn (): bool => resolve(PermissionRegistrar::class)->getPermissionsTeamId() === $page->site_id);
-    post(route('capell-admin.api.pages.content-lock.heartbeat', [
+    $parameters = [
         'page' => $page,
         'type' => $page->getMorphClass(),
         'site_id' => $page->site_id + 1000,
-    ]))->assertSuccessful();
+    ];
+
+    post(route('capell-admin.api.pages.content-lock.heartbeat', $parameters))->assertSuccessful();
+    post(route('capell-admin.api.pages.content-lock.release', $parameters))->assertSuccessful();
 });
+
+it('gives no lock to somebody who signed in after the page was opened', function (string $action): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->createOne();
+    $address = route('capell-admin.api.pages.content-lock.' . $action, ['page' => $page]);
+
+    post($address, [], [RequireSamePersonAsPage::HEADER => 'somebody else'])->assertStatus(419);
+    // While a page closes, the browser sends a form without headers.
+    post($address, [RequireSamePersonAsPage::FIELD => 'somebody else'])->assertStatus(419);
+
+    expect(ContentLock::query()->exists())->toBeFalse();
+})->with(['heartbeat', 'release']);

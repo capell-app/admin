@@ -249,6 +249,20 @@ it('does not create a second page at an address that is already taken', function
     expect(Page::query()->where('site_id', $site->id)->where('name', 'About')->count())->toBe(1);
 });
 
+it('starts a new page in the main language of its site, whichever language the site got first', function (): void {
+    $english = Language::factory()->english()->createOne(['default' => true]);
+    $french = Language::factory()->french()->createOne(['default' => false]);
+    Blueprint::factory()->page()->default()->createOne();
+    Site::factory()->language($french)->withTranslations([$english, $french])->createOne(['default' => true]);
+    Layout::factory()->default()->createOne();
+
+    Livewire::test(ListPages::class)
+        ->callAction('create', ['name' => 'About'])
+        ->assertHasNoFormErrors();
+
+    expect(Page::query()->where('name', 'About')->sole()->translations->pluck('language_id')->all())->toBe([$french->id]);
+});
+
 it('adds a sub-page from the row of its parent, on the parent’s site and in one of its languages', function (): void {
     $english = Language::factory()->english()->createOne(['default' => true]);
     $french = Language::factory()->french()->createOne(['default' => false]);
@@ -558,8 +572,9 @@ it('groups related page record actions', function (): void {
         ->assertSuccessful()
         ->assertTableActionHasUrl('edit-layout', LayoutResource::getUrl('edit', ['record' => $page->layout]), record: $page)
         ->mountTableAction('edit-blueprint', $page)
-        ->assertMountedActionModalSee($page->blueprint->name)
+        ->assertMountedActionModalSee('Edit Page Blueprint')
         ->assertSchemaStateSet([
+            'name' => $page->blueprint->name,
             'type' => BlueprintSubjectEnum::Page->value,
         ])
         ->setTableActionData(['name' => $blueprintName])
@@ -570,13 +585,14 @@ it('groups related page record actions', function (): void {
 
     expect($recordActions[0]->getName())->toBe('restore')
         ->and($recordActions[1]->getName())->toBe('edit')
-        ->and($recordActions[2])->toBeInstanceOf(ActionGroup::class);
+        ->and($recordActions[2]->getName())->toBe('visual-editor')
+        ->and($recordActions[3])->toBeInstanceOf(ActionGroup::class);
 
-    assert($recordActions[2] instanceof ActionGroup);
+    assert($recordActions[3] instanceof ActionGroup);
 
-    expect(array_keys($recordActions[2]->getFlatActions()))
+    expect(array_keys($recordActions[3]->getFlatActions()))
         ->toContain(VisitUrlAction::getDefaultName(), 'edit-layout', 'edit-blueprint')
-        ->and(array_keys($recordActions[2]->getFlatActions()))->not->toContain('edit');
+        ->and(array_keys($recordActions[3]->getFlatActions()))->not->toContain('edit');
 
     expect($page->refresh()->name)->toBe($pageName)
         ->and($page->blueprint->refresh()->name)->toBe($blueprintName);
@@ -723,7 +739,7 @@ it('renders compact page health indicators in the page summary', function (): vo
     Livewire::test(ListPages::class)
         ->assertSuccessful()
         ->assertSee('Needs work page')
-        ->assertSee(__('capell-admin::table.page_health_missing_url'))
+        ->assertSee(__('capell-admin::table.page_address_none'))
         ->assertSee(__('capell-admin::table.page_health_missing_title'))
         ->assertDontSee(__('capell-admin::table.page_health_missing_image'))
         ->assertTableActionHidden(VisitUrlAction::getDefaultName(), record: $page);

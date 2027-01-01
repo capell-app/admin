@@ -9,6 +9,7 @@ use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
 use Capell\Admin\Support\EventSourcing\EventSourcedRestoreAccess;
+use Capell\Admin\Support\Notifications\FailureReason;
 use Capell\Core\Actions\FirstRun\AttachGuidedSetupLogoAction;
 use Capell\Core\Actions\FirstRun\BuildGuidedSetupSpecAction;
 use Capell\Core\Actions\FirstRun\CloseGuidedSetupTryItAction;
@@ -35,6 +36,7 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\Core\Models\Theme;
 use Capell\Core\Support\FirstRun\GuidedSetupLogo;
+use Capell\Core\Support\Install\InstallHelp;
 use Capell\Core\Support\Install\InstallSiteName;
 use Capell\Core\Support\Media\StorableUploadRule;
 use Capell\Core\Support\Permissions\SiteAccess;
@@ -53,6 +55,7 @@ use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Pages\Concerns\HasUnsavedDataChangesAlert;
 use Filament\Pages\Page as FilamentPage;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Set;
@@ -78,6 +81,8 @@ use Throwable;
  */
 class GuidedSetup extends FilamentPage
 {
+    use HasUnsavedDataChangesAlert;
+
     /**
      * The commands the developer track shows, each with the example arguments it is shown with.
      * The test checks every one is a registered Artisan command, so a renamed command fails it. {site}
@@ -137,6 +142,17 @@ class GuidedSetup extends FilamentPage
     /** The site was published but the logo held back since setup is still waiting to be attached. */
     #[Locked]
     public bool $logoPending = false;
+
+    /** What the person can ask for help with after an error. They read and change it in their own browser. */
+    #[Locked]
+    public ?string $helpTitle = null;
+
+    #[Locked]
+    public ?string $helpText = null;
+
+    /** Counts the errors, so the fields show the text of the last one and not the one edited before. */
+    #[Locked]
+    public int $helpNumber = 0;
 
     protected static bool $shouldRegisterNavigation = false;
 
@@ -198,6 +214,16 @@ class GuidedSetup extends FilamentPage
             && resolve(AuthorizesPublicationTransition::class)->allows(new PublicationTransitionRequestData($home, PublicationTransition::PublishNow, $actor, CarbonImmutable::now()));
     }
 
+    /** Says that the site waits to be published, with a button back to setup. The same notice twice shows once. */
+    public static function awaitingPublicationNotice(): Notification
+    {
+        return Notification::make('guided-setup-awaiting-publication')
+            ->info()
+            ->title((string) __('capell-admin::setup.awaiting_publication'))
+            ->body((string) __('capell-admin::setup.awaiting_publication_body'))
+            ->actions([Action::make('publish')->label((string) __('capell-admin::setup.awaiting_publication_action'))->url(self::getUrl())]);
+    }
+
     #[Override]
     public static function getNavigationLabel(): string
     {
@@ -226,9 +252,16 @@ class GuidedSetup extends FilamentPage
 
     public function mount(): void
     {
-        abort_unless(static::canAccess(), 403);
-
         $actor = auth()->user();
+
+        if (! static::canAccess()) {
+            // Somebody who could set the site up finds setup closed because it is done: the page that says so must not blame their role.
+            $first = $actor === null ? null : SiteAccess::forActor($actor)->query(Site::class)->excludingPreview()->orderBy('id')->first();
+            request()->attributes->set(AdminProblemPage::SETUP_DONE_ATTRIBUTE, $first instanceof Site && SiteResource::canEdit($first));
+
+            abort(403);
+        }
+
         $awaiting = ! self::editableSite() instanceof Site && $actor !== null ? ResolveGuidedSetupStateAction::make()->awaitingPublication($actor) : null;
         $tryIt = ! self::editableSite() instanceof Site && ! $awaiting instanceof Site && $actor !== null ? ResolveGuidedSetupStateAction::make()->awaitingTryIt($actor) : null;
         $pendingLogo = ! self::editableSite() instanceof Site && ! $awaiting instanceof Site && ! $tryIt instanceof Site ? self::siteWithPendingLogo() : null;
@@ -270,7 +303,7 @@ class GuidedSetup extends FilamentPage
             'lookPreset' => null,
             'pageSlugs' => [],
             // The person setting up the site is the safest first guess for where enquiries should go.
-            'contactEmail' => is_string(data_get($actor, 'email')) ? data_get($actor, 'email') : null,
+            'contactEmail' => $this->ownEmail(),
         ]);
         $this->selectAllPages();
     }
@@ -289,8 +322,8 @@ class GuidedSetup extends FilamentPage
                                 ->label(__('capell-admin::setup.step_business'))
                                 ->hiddenLabel()
                                 ->hint(__('capell-admin::setup.business_help'))
-                                ->options(fn (): array => collect($this->presets())->mapWithKeys(fn (SiteSpecPresetData $preset): array => [$preset->key => $preset->label])->all())
-                                ->descriptions(fn (): array => collect($this->presets())->mapWithKeys(fn (SiteSpecPresetData $preset): array => [$preset->key => $preset->description])->all())
+                                ->options(fn (): array => collect($this->presets())->mapWithKeys(fn (SiteSpecPresetData $preset): array => [$preset->key => $this->presetLabel($preset)])->all())
+                                ->descriptions(fn (): array => collect($this->presets())->mapWithKeys(fn (SiteSpecPresetData $preset): array => [$preset->key => $this->presetDescription($preset)])->all())
                                 ->live()
                                 ->afterStateUpdated(fn () => $this->selectAllPages())
                                 ->required(),
@@ -329,7 +362,7 @@ class GuidedSetup extends FilamentPage
                                 ->live(),
                             ColorPicker::make('primaryColour')
                                 ->label(__('capell-admin::setup.colour'))
-                                ->helperText(__('capell-admin::setup.colour_help'))
+                                ->helperText(fn (): string => $this->colourHelp())
                                 ->regex('/^#[0-9a-fA-F]{6}$/')
                                 // Visitors read links and see buttons in this colour, so one that fades into the page is refused.
                                 ->rule(fn (): Closure => function (string $attribute, mixed $value, Closure $fail): void {
@@ -378,7 +411,8 @@ class GuidedSetup extends FilamentPage
                                 ->visible(fn (): bool => $this->contactFormPreview() !== ''),
                             TextInput::make('contactEmail')
                                 ->label(__('capell-admin::setup.contact_email'))
-                                ->helperText(__('capell-admin::setup.contact_email_help'))
+                                // It starts as the person's own address, and says so: messages from visitors would go there.
+                                ->helperText(fn (): string => (string) ($this->ownEmail() === null ? __('capell-admin::setup.contact_email_help') : __('capell-admin::setup.contact_email_filled_in')))
                                 ->email()
                                 ->maxLength(255)
                                 ->visible(fn (): bool => $this->createsContactForm())
@@ -389,7 +423,9 @@ class GuidedSetup extends FilamentPage
                         ->label(__('capell-admin::setup.create_pages'))
                         ->submit('createPages')
                         ->color('primary'))
-                    ->skippable(false),
+                    ->skippable(false)
+                    // capell-admin.css lets each step's name wrap.
+                    ->extraAttributes(['class' => 'capell-guided-setup-wizard']),
             ]);
     }
 
@@ -516,6 +552,9 @@ class GuidedSetup extends FilamentPage
             return;
         }
 
+        // The answers are let go on purpose, so the browser must not ask again while leaving.
+        $this->rememberData();
+
         // Skipping closes the wizard for good, so the notice says where the setup carries on: the site's settings.
         Notification::make()
             ->success()
@@ -556,6 +595,7 @@ class GuidedSetup extends FilamentPage
         abort_unless($awaiting instanceof Site && (int) $awaiting->getKey() === $this->siteId, 403);
 
         $site = $this->site();
+        $this->withdrawHelp();
 
         try {
             PublishGuidedSetupSiteAction::run($site, $actor);
@@ -573,13 +613,15 @@ class GuidedSetup extends FilamentPage
                 ->send();
 
             return;
-        } catch (GuidedSetupLogoNotAttachedException) {
+        } catch (GuidedSetupLogoNotAttachedException $logoNotAttached) {
             $this->sitePublished = true;
             $this->logoPending = true;
+            $this->offerHelp(InstallHelp::SETUP_LOGO, $logoNotAttached->getPrevious() ?? $logoNotAttached);
             Notification::make()->warning()->title((string) __('capell-admin::setup.logo_not_attached'))->persistent()->send();
 
             return;
         } catch (SiteSpecPublishRefusedException $refused) {
+            $this->offerHelp(InstallHelp::SETUP_PUBLISH, $refused);
             Notification::make()
                 ->danger()
                 ->title((string) __('capell-admin::setup.publish_failed', ['page' => $refused->firstPageName() ?? (string) __('capell-admin::setup.step_pages')]))
@@ -588,8 +630,8 @@ class GuidedSetup extends FilamentPage
 
             return;
         } catch (Throwable $throwable) {
-            report($throwable);
-            Notification::make()->danger()->title((string) __('capell-admin::setup.publish_error'))->persistent()->send();
+            $this->offerHelp(InstallHelp::SETUP_PUBLISH, $throwable);
+            Notification::make()->danger()->title((string) __('capell-admin::setup.publish_error'))->body(FailureReason::of($throwable)->toHtml())->persistent()->send();
 
             return;
         }
@@ -616,12 +658,13 @@ class GuidedSetup extends FilamentPage
     {
         $site = $this->site();
         abort_unless(AttachGuidedSetupLogoAction::pending($site), 403);
+        $this->withdrawHelp();
 
         try {
             AttachGuidedSetupLogoAction::run($site);
         } catch (Throwable $throwable) {
-            report($throwable);
-            Notification::make()->warning()->title((string) __('capell-admin::setup.logo_not_attached'))->persistent()->send();
+            $this->offerHelp(InstallHelp::SETUP_LOGO, $throwable);
+            Notification::make()->warning()->title((string) __('capell-admin::setup.logo_not_attached'))->body(FailureReason::of($throwable)->toHtml())->persistent()->send();
 
             return;
         }
@@ -802,6 +845,12 @@ class GuidedSetup extends FilamentPage
         return (string) __('capell-admin::setup.contact_form_preview_on_page', ['page' => $page, 'fields' => $fields]);
     }
 
+    /** A custom page asks only when it says so itself: the answers typed here are not saved until the pages are created. */
+    protected function hasUnsavedDataChangesAlert(): bool
+    {
+        return true;
+    }
+
     /** @return array<Action> */
     #[Override]
     protected function getHeaderActions(): array
@@ -811,6 +860,12 @@ class GuidedSetup extends FilamentPage
                 ->label(__('capell-admin::setup.skip'))
                 ->color('gray')
                 ->visible(fn (): bool => ! $this->created)
+                // Skipping closes the setup for good, so it asks first where something would be lost.
+                ->requiresConfirmation()
+                ->modalHidden(fn (): bool => ! $this->hasUnsavedAnswers())
+                ->modalHeading(__('capell-admin::setup.skip_confirm_heading'))
+                ->modalDescription(__('capell-admin::setup.skip_confirm_body'))
+                ->modalSubmitActionLabel(__('capell-admin::setup.skip_confirm_button'))
                 ->action(fn () => $this->skip()),
         ];
     }
@@ -843,6 +898,36 @@ class GuidedSetup extends FilamentPage
         ]];
     }
 
+    /** Whether the answers differ from the ones the page opened with, by the same measure as the browser's question. */
+    private function hasUnsavedAnswers(): bool
+    {
+        $opened = $this->savedDataHash;
+        $this->rememberData();
+        [$now, $this->savedDataHash] = [$this->savedDataHash, $opened];
+
+        return $now !== $opened;
+    }
+
+    /** A theme keeps one main colour for all its sites, so the person hears it when another site changes too. */
+    private function colourHelp(): string
+    {
+        $help = (string) __('capell-admin::setup.colour_help');
+        $themeKey = (string) ($this->data['themeKey'] ?? '') ?: (string) $this->site()->theme?->key;
+        $shared = $themeKey !== '' && Site::query()
+            ->whereKeyNot($this->site()->getKey())
+            ->whereRelation('theme', 'key', $themeKey)
+            ->exists();
+
+        return $shared ? $help . ' ' . __('capell-admin::setup.colour_shared') : $help;
+    }
+
+    private function ownEmail(): ?string
+    {
+        $email = data_get(auth()->user(), 'email');
+
+        return is_string($email) && $email !== '' ? $email : null;
+    }
+
     /** @return array{state: GuidedSetupTryItStateData, editUrl: string|null, historyUrl: string|null, canRestore: bool, pageName: string} */
     private function tryItViewData(): array
     {
@@ -862,9 +947,24 @@ class GuidedSetup extends FilamentPage
         ];
     }
 
+    private function offerHelp(string $step, Throwable $throwable): void
+    {
+        $help = InstallHelp::for($step, $throwable->getMessage());
+        $this->helpTitle = $help->title;
+        $this->helpText = $help->report;
+        $this->helpNumber++;
+    }
+
+    private function withdrawHelp(): void
+    {
+        $this->helpTitle = null;
+        $this->helpText = null;
+    }
+
     private function runSetup(GuidedSetupInputData $input, ?string $logo): void
     {
         $site = $this->site();
+        $this->withdrawHelp();
 
         try {
             CompleteGuidedSetupAction::run($input, $site, $logo);
@@ -881,12 +981,11 @@ class GuidedSetup extends FilamentPage
 
             return;
         } catch (Throwable $throwable) {
-            // The detail can hold internal text, so it goes to the log and the person gets what to do next.
-            report($throwable);
             GuidedSetupLogo::discard($logo);
+            $this->offerHelp(InstallHelp::SETUP_CREATE_PAGES, $throwable);
             Notification::make()
                 ->danger()
-                ->title((string) __('capell-admin::setup.create_failed', ['reason' => (string) __('capell-admin::setup.create_failed_unknown')]))
+                ->title((string) __('capell-admin::setup.create_failed', ['reason' => FailureReason::of($throwable)->toHtml()]))
                 ->persistent()
                 ->send();
 
@@ -894,6 +993,8 @@ class GuidedSetup extends FilamentPage
         }
 
         $this->finish($site);
+        // What was typed is saved now.
+        $this->rememberData();
     }
 
     /**
@@ -930,7 +1031,9 @@ class GuidedSetup extends FilamentPage
         $this->draftPageCount = count(ResolveGuidedSetupStateAction::untouchedSetupPages($site));
         $this->homeIsPlaceholder = $home instanceof Page && ResolveGuidedSetupStateAction::holdsInstallWords($site, $home);
         $this->siteUrl = $this->publicUrl();
-        $this->homeUrl = $home instanceof Page ? ResolvePageEditorProviderAction::run($home)['url'] : null;
+        $this->homeUrl = $home instanceof Page
+            ? resolve(ResolvePageEditorProviderAction::class)->editorUrl($home) ?? GetEditPageResourceUrlAction::run($home)
+            : null;
     }
 
     /** @return array<string, string> The colours and fonts of the chosen style, or of the theme's own when none is chosen. */
@@ -967,6 +1070,27 @@ class GuidedSetup extends FilamentPage
     private function selectAllPages(): void
     {
         $this->data['pageSlugs'] = array_values(array_filter(array_keys($this->pageOptions()), static fn (string $slug): bool => $slug !== 'home'));
+    }
+
+    /** Core's own starting points are named in the person's language; one from an extension keeps its own name. */
+    private function presetLabel(SiteSpecPresetData $preset): string
+    {
+        return (string) match ($preset->key) {
+            'service-business' => __('capell-admin::setup.presets.service-business.label'),
+            'shop-front' => __('capell-admin::setup.presets.shop-front.label'),
+            'studio' => __('capell-admin::setup.presets.studio.label'),
+            default => $preset->label,
+        };
+    }
+
+    private function presetDescription(SiteSpecPresetData $preset): string
+    {
+        return (string) match ($preset->key) {
+            'service-business' => __('capell-admin::setup.presets.service-business.description'),
+            'shop-front' => __('capell-admin::setup.presets.shop-front.description'),
+            'studio' => __('capell-admin::setup.presets.studio.description'),
+            default => $preset->description,
+        };
     }
 
     private function selectedPreset(): ?SiteSpecPresetData

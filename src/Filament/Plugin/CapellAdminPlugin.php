@@ -17,10 +17,12 @@ use Capell\Admin\Exceptions\PanelTopologyRefreshRequiredException;
 use Capell\Admin\Facades\CapellAdmin;
 use Capell\Admin\Filament\Actions\CreateAction;
 use Capell\Admin\Filament\AvatarProviders\InlineSvgAvatarProvider;
+use Capell\Admin\Filament\Concerns\KeepsTypedWork;
 use Capell\Admin\Filament\GlobalSearch\CapellGlobalSearchProvider;
 use Capell\Admin\Filament\Pages\AbstractPackageSettingsPage;
 use Capell\Admin\Filament\Pages\Auth\AcceptInvitation;
 use Capell\Admin\Filament\Pages\Auth\ChangeTemporaryPassword;
+use Capell\Admin\Filament\Pages\Auth\ConfirmAddress;
 use Capell\Admin\Filament\Pages\Auth\RequestLoginLink;
 use Capell\Admin\Filament\Pages\Auth\SignInWithLink;
 use Capell\Admin\Filament\Pages\CapellDashboard;
@@ -31,9 +33,11 @@ use Capell\Admin\Filament\Resources\Pages\Pages\EditPage;
 use Capell\Admin\Filament\Resources\Roles\RoleResource;
 use Capell\Admin\Filament\Resources\Users\UserResource;
 use Capell\Admin\Http\Controllers\RedirectToDeletedPagesController;
+use Capell\Admin\Http\Controllers\SignedInAgainController;
 use Capell\Admin\Http\Middleware\ApplyAdminHeaderSettings;
 use Capell\Admin\Http\Middleware\EnforceLockdownAdminAccess;
 use Capell\Admin\Http\Middleware\ProfileAdminRequest;
+use Capell\Admin\Http\Middleware\RequireSamePersonAsPage;
 use Capell\Admin\Http\Middleware\RequireTemporaryPasswordChange;
 use Capell\Admin\Http\Middleware\RunOnCapellScreens;
 use Capell\Admin\Http\Middleware\SetAdminLocale;
@@ -74,6 +78,7 @@ use Filament\Pages\Enums\SubNavigationPosition;
 use Filament\Pages\Page as FilamentPage;
 use Filament\Pages\SettingsPage as FilamentSettingsPage;
 use Filament\Panel;
+use Filament\Resources\Events\RecordSaved;
 use Filament\Resources\Pages\ListRecords;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
@@ -88,11 +93,14 @@ use Filament\Widgets\Widget;
 use Filament\Widgets\WidgetConfiguration;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Database\Eloquent\Builder as BuilderContract;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\View\View;
 use LaraZeus\SpatieTranslatable\SpatieTranslatablePlugin;
+use Livewire\Component;
 use Livewire\Livewire;
 use LogicException;
 use Override;
@@ -222,6 +230,8 @@ class CapellAdminPlugin implements Plugin
     #[Override]
     public function register(Panel $panel): void
     {
+        $this->askBeforeUnsavedChangesAreLost($panel);
+
         // Installed packages start next, and some register admin routes at once.
         if ($this->embedded) {
             AdminPanelEntrypoint::embedIn($panel);
@@ -265,6 +275,8 @@ class CapellAdminPlugin implements Plugin
         $panel->authMiddleware(self::authMiddleware());
         // Persistent, so Livewire update requests from a page rendered earlier are held back too.
         $panel->authMiddleware([RequireTemporaryPasswordChange::class], isPersistent: true);
+        // What was opened by one person is never saved in the name of another.
+        $panel->authMiddleware([RequireSamePersonAsPage::class], isPersistent: true);
         // One search box finds records, settings and actions. A panel given its own provider keeps it.
         // The configured values are read as set, so a position left to Filament's default stays lazy.
         [$searchProvider, $searchPosition] = (fn (): array => [$this->globalSearchProvider, $this->globalSearchPosition])->call($panel);
@@ -281,6 +293,8 @@ class CapellAdminPlugin implements Plugin
         // One-time sign-in links: asking for one by email, and the page each link opens.
         $panel->routes(RequestLoginLink::registerRoute(...));
         $panel->routes(SignInWithLink::registerRoute(...));
+        // Where a link that confirms an email address lands. The person may be signed out, or on another device.
+        $panel->routes(ConfirmAddress::registerRoute(...));
         // A bookmark to the old page of deleted records opens the deleted pages.
         $panel->authenticatedRoutes(RedirectToDeletedPagesController::registerRoute(...));
         // Someone who signed in with a temporary password chooses their own here before anything else.
@@ -335,8 +349,8 @@ class CapellAdminPlugin implements Plugin
         );
 
         $this->autosavePageEditor($panel);
+        $this->keepTypedWork($panel);
         $this->loadFormScript($panel);
-        $this->rememberNarrowScreens($panel);
 
         $panel->renderHook(
             name: PanelsRenderHook::BODY_END,
@@ -657,28 +671,18 @@ class CapellAdminPlugin implements Plugin
                 hook: fn (): mixed => CapellScreen::isCurrent() ? EditRecordAfterHeading::render() : null,
             );
         $this->autosavePageEditor($panel);
+        $this->keepTypedWork($panel);
         $this->loadFormScript($panel);
-        $this->rememberNarrowScreens($panel);
     }
 
     /**
-     * Tells the server on the next request whether this window is as narrow as a phone. On the sign-in screen too,
-     * so the first screen after it already knows.
-     */
-    private function rememberNarrowScreens(Panel $panel): void
-    {
-        $panel->renderHook(
-            name: PanelsRenderHook::HEAD_END,
-            hook: fn (): ?View => $this->embedded && ! CapellScreen::isCurrent() ? null : view('capell-admin::components.narrow-screen'),
-        );
-    }
-
-    /**
-     * The script that keeps an upload box from undoing newer changes, on every screen that can hold a Capell form.
+     * The script that keeps an upload box from undoing newer changes, and what is typed when the sign-in has ended, on
+     * every screen that can hold a Capell form.
      * In the head, so it is there before Livewire starts, and moving on without a reload waits for it.
      */
     private function loadFormScript(Panel $panel): void
     {
+        $panel->routes(SignedInAgainController::registerRoute(...));
         $panel->renderHook(
             name: PanelsRenderHook::HEAD_END,
             hook: function (): string {
@@ -695,6 +699,47 @@ class CapellAdminPlugin implements Plugin
                 return '';
             },
         );
+
+        // What that script says when the sign-in has ended. Outside every form, so nothing draws it again.
+        $panel->renderHook(
+            name: PanelsRenderHook::BODY_END,
+            hook: fn (): ?View => FilamentFacade::auth()->check() && (! $this->embedded || CapellScreen::isCurrent())
+                ? view('capell-admin::components.signed-out-notice', [
+                    'check' => SignedInAgainController::url($panel),
+                    'signIn' => $panel->getLoginUrl(),
+                ])
+                : null,
+        );
+    }
+
+    /** On every screen with {@see KeepsTypedWork}: the line that says when the words were kept, and the question to who comes back. */
+    private function keepTypedWork(Panel $panel): void
+    {
+        $hooks = [
+            PanelsRenderHook::PAGE_HEADER_HEADING_AFTER => 'capell-admin::filament.pages.typed-work',
+            PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE => 'capell-admin::filament.pages.typed-work-left',
+        ];
+
+        foreach ($hooks as $name => $view) {
+            $panel->renderHook(
+                name: $name,
+                hook: function () use ($view): ?View {
+                    $screen = Livewire::current();
+
+                    return $screen instanceof Component && method_exists($screen, 'typedWorkNotice')
+                        ? view($view, ['notice' => $screen->typedWorkNotice()])
+                        : null;
+                },
+            );
+        }
+
+        Event::listen(RecordSaved::class, static function (mixed ...$event): void {
+            $screen = $event['page'] ?? $event[2] ?? null;
+
+            if (is_object($screen) && method_exists($screen, 'forgetTypedWork')) {
+                $screen->forgetTypedWork();
+            }
+        });
     }
 
     /** The page editor's badge beside the name, and the timer that autosaves a few seconds after typing stops. */
@@ -710,11 +755,41 @@ class CapellAdminPlugin implements Plugin
                         'standing' => $editor->standing(),
                         'preview' => $editor->previewBadge(),
                         'hasPreview' => $editor->hasPreview(),
+                        'kept' => $editor->keptWork(),
+                        'problem' => $editor->workNotKept(),
                     ])
                     : null;
             },
             scopes: EditPage::class,
         );
+
+        $panel->renderHook(
+            name: PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE,
+            hook: function (): ?View {
+                $editor = Livewire::current();
+                $record = $editor instanceof EditPage ? $editor->getRecord() : null;
+
+                return $record instanceof Model
+                    ? view('capell-admin::filament.pages.page-unsaved-work', [
+                        'pageId' => (int) $record->getKey(),
+                        'recordClass' => $record::class,
+                        'currentContext' => $editor->scratchDraftContext,
+                    ])
+                    : null;
+            },
+            scopes: EditPage::class,
+        );
+    }
+
+    /**
+     * Capell's own screens ask before typed work is left behind, whoever made the panel. The
+     * application's other screens keep the panel's setting: one that asks everywhere still does.
+     */
+    private function askBeforeUnsavedChangesAreLost(Panel $panel): void
+    {
+        if (! $panel->hasUnsavedChangesAlerts()) {
+            $panel->unsavedChangesAlerts(CapellScreen::isCurrent(...));
+        }
     }
 
     /**

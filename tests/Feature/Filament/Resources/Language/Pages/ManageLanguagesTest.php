@@ -93,17 +93,16 @@ it('can list languages', function (): void {
 
 it('has documentation-aligned subheading', function (): void {
     Livewire::test(ManageLanguages::class)
-        ->assertSuccessful();
-
-    expect(resolve(ManageLanguages::class)->getSubheading())
-        ->toBe(__('capell-admin::generic.language_info'));
+        ->assertSuccessful()
+        ->assertSee(__('capell-admin::generic.language_info'));
 });
 
 it('create language form exposes ordering guidance', function (): void {
     Livewire::test(ManageLanguages::class)
         ->assertSuccessful()
         ->mountAction('create')
-        ->assertSchemaComponentVisible('order');
+        ->assertSchemaComponentVisible('order')
+        ->assertMountedActionModalSee(__('capell-admin::generic.language_order_info'));
 
     expect(__('capell-admin::generic.language_order_info'))
         ->not->toBe('capell-admin::generic.language_order_info');
@@ -410,7 +409,8 @@ it('can delete language', function (): void {
 });
 
 it('can not delete language if it is used', function (): void {
-    $language = Language::factory()->createOne();
+    // The message is safe HTML, so the apostrophe in a name arrives as an entity.
+    $language = Language::factory()->createOne(['name' => "Côte d'Ivoire"]);
     Site::factory()->language($language)->create();
 
     Livewire::test(ManageLanguages::class)
@@ -419,7 +419,7 @@ it('can not delete language if it is used', function (): void {
         ->callAction(TestAction::make(DeleteAction::class)->table($language))
         ->assertNotified(__(
             'capell-admin::message.language_not_deletable',
-            ['name' => $language->name],
+            ['name' => e($language->name)],
         ))
         ->assertCountTableRecords(1);
 

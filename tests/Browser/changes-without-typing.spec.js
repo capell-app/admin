@@ -87,15 +87,19 @@ async function newPage(page) {
     await page.locator('input[id="form.name"]').first().fill(name)
     await page.getByLabel('Page title', { exact: true }).first().click()
     await page.keyboard.insertText(name)
+    // Publish is the one button; Save draft stands behind its arrow.
     await page
-        .getByRole('button', { name: 'Save draft', exact: true })
-        .last()
+        .locator('.fi-header-actions-ctn')
+        .getByRole('button', { name: 'More', exact: true })
+        .click()
+    await page
+        .getByRole('menuitem', { name: 'Save draft', exact: true })
         .click()
     await page.waitForURL(/\/admin\/pages\/\d+\/edit/)
     await ready(page)
 
-    const offer = page.getByText('You have unsaved changes from')
-    const browserOffer = page.getByText('Unsaved changes from this browser')
+    const offer = page.getByText('You have unsaved work from')
+    const browserOffer = page.getByText('You have unsaved work in this browser')
     const reopenWithoutOffer = async () => {
         asked.questions = 0
         await page.reload()
@@ -233,7 +237,7 @@ test('a picture taken out after words were kept is kept too', async ({
     await expect(remove).toBeVisible()
     await page
         .locator('[data-unsaved-changes]')
-        .getByRole('button', { name: 'Restore', exact: true })
+        .getByRole('button', { name: 'Continue', exact: true })
         .click()
     await expect(title).toHaveValue(/ at dusk$/)
     await expect(remove).toHaveCount(0)

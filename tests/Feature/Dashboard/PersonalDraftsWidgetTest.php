@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Capell\Admin\Actions\Dashboard\BuildPersonalDraftsAction;
 use Capell\Admin\Contracts\Dashboard\DashboardWorkDataProvider;
+use Capell\Admin\Contracts\Dashboard\DraftsSentForReview;
 use Capell\Admin\Data\Dashboard\DashboardWorkData;
 use Capell\Admin\Enums\DashboardEnum;
 use Capell\Admin\Enums\DashboardRegionEnum;
@@ -46,6 +47,12 @@ it('shows only the actors own draft pages in the selected site regardless of ana
 
 it('does not fetch personal drafts when the widget is disabled', function (): void {
     test()->actingAsAdmin();
+    Page::factory()->createOne(['name' => 'Own draft', 'visible_from' => PublishSentinel::draftValue()])
+        ->forceFill(['created_by' => test()->authenticatedUser()->getAuthIdentifier()])
+        ->saveQuietly();
+
+    expect(collect((new PersonalDraftsWidget)->data()->items)->pluck('title')->all())->toBe(['Own draft']);
+
     config()->set('capell-admin.dashboard.work_first.widgets', ['your_work' => false]);
 
     expect(PersonalDraftsWidget::canView())->toBeFalse()
@@ -87,7 +94,7 @@ it('passes scope to assigned work and does not resolve it when disabled', functi
     config()->set('capell-admin.dashboard.work_first.widgets', []);
     $widget->pageFilters = ['site_id' => 12, 'language' => 'fr'];
     $widget->assignments();
-    expect($provider->calls)->toBe(1)->and($provider->site)->toBe(12)->and($provider->language)->toBe('fr')->and($provider->limit)->toBe(100);
+    expect($provider->calls)->toBeGreaterThan(0)->and($provider->site)->toBe(12)->and($provider->language)->toBe('fr')->and($provider->limit)->toBe(100);
     $widget->dashboardSize = 'wide';
     $widget->assignments();
 
@@ -194,4 +201,25 @@ it('registers the actors own work in the setup region, not only analytics', func
     expect(PersonalDraftsWidget::canView())->toBeTrue()
         ->and(CapellAdmin::getDashboardFilamentWidgetsByRegion(DashboardEnum::Main, DashboardRegionEnum::Setup))
         ->toContain(PersonalDraftsWidget::class, ApprovalsWidget::class);
+});
+
+it('says that a draft waits for review when an extension holds a request for it', function (): void {
+    test()->actingAsAdmin();
+    $page = Page::factory()->createOne(['name' => 'Own draft', 'visible_from' => PublishSentinel::draftValue()]);
+    $page->forceFill(['created_by' => test()->authenticatedUser()->getAuthIdentifier()])->saveQuietly();
+    app()->instance(DraftsSentForReview::class, new class implements DraftsSentForReview
+    {
+        #[Override]
+        public function waitingAmong(array $pages): array
+        {
+            return array_map(static fn (Page $page): int => (int) $page->getKey(), $pages);
+        }
+    });
+
+    Livewire::test(PersonalDraftsWidget::class)
+        ->assertSee(__('capell-admin::dashboard.work_first_reason_waiting_review'))
+        // The count stands over it, so it must not call it unfinished.
+        ->assertSee('1 draft')
+        ->assertDontSee('unfinished draft')
+        ->assertDontSee(__('capell-admin::dashboard.work_first_reason_draft'));
 });

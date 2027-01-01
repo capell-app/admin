@@ -16,6 +16,7 @@ use Capell\Admin\Enums\AdminZone;
 use Capell\Admin\Enums\FilamentColorEnum;
 use Capell\Admin\Enums\PageAttentionEnum;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Filament\Actions\EditRelatedAction;
 use Capell\Admin\Filament\Actions\ForceDeleteAction;
 use Capell\Admin\Filament\Actions\ForceDeleteBulkAction;
 use Capell\Admin\Filament\Actions\Page\NewPageAction;
@@ -47,15 +48,17 @@ use Capell\Admin\Filament\Resources\Pages\Actions\ExportPagesBulkAction;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
 use Capell\Admin\Support\AdminZoneRegistry;
+use Capell\Admin\Support\Blueprints\BlueprintFormHeading;
 use Capell\Admin\Support\DatabaseUrlExpression;
 use Capell\Admin\Support\Loader\SiteLoader;
 use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
+use Capell\Admin\Support\Pages\PageAddressReasons;
+use Capell\Admin\Support\Pages\VisitorAccess;
 use Capell\Admin\Support\PageUrlPresenter;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Core\Actions\GetEditPageResourceUrlAction;
 use Capell\Core\Actions\PageDeletedAction;
 use Capell\Core\Data\Database\SqlFragment;
-use Capell\Core\Data\PageTypeData;
 use Capell\Core\Enums\PublishVisibilityStateEnum;
 use Capell\Core\Facades\CapellDatabase;
 use Capell\Core\Models\Blueprint;
@@ -118,17 +121,33 @@ class PagesTable implements TableConfigurator
             ->filtersFormSchema(static::getFiltersFormSchema(...))
             ->columnManagerColumns(3)
             ->recordClasses(self::recordClasses(...))
+            // On a phone capell-admin.css keeps the menu of each row in sight, and a tap on the row edits the page.
+            ->extraAttributes(['class' => 'capell-pages-table'], merge: true)
             ->recordActions([
                 RestorePageAction::make(),
-                EditAction::make()->url(self::getJourneyRecordUrl(...))->hidden(self::hasDeletedType(...)),
+                EditAction::make()->url(self::getJourneyRecordUrl(...))->hidden(self::hasDeletedType(...))
+                    ->extraAttributes(['class' => 'capell-row-action-wide']),
+                Action::make('visual-editor')
+                    ->label(__('capell-admin::button.visual_editor'))
+                    ->icon('heroicon-o-window')
+                    ->url(self::getVisualEditorUrl(...))
+                    ->extraAttributes(['class' => 'capell-row-action-wide'])
+                    ->visible(static fn (PageModel $record): bool => self::getVisualEditorUrl($record) !== null),
                 ActionGroup::make([
+                    Action::make('visual-editor-in-menu')
+                        ->label(__('capell-admin::button.visual_editor'))
+                        ->icon('heroicon-o-window')
+                        ->url(self::getVisualEditorUrl(...))
+                        ->extraAttributes(['class' => 'capell-row-action-narrow'])
+                        ->visible(static fn (PageModel $record): bool => self::getVisualEditorUrl($record) !== null),
                     VisitUrlAction::make(),
                     Action::make('edit-layout')
                         ->label(__('capell-admin::button.edit_layout'))
                         ->icon('heroicon-o-rectangle-group')
                         ->url(self::getLayoutRecordUrl(...))
                         ->hidden(fn (PageModel $record): bool => self::getLayoutRecordUrl($record) === null),
-                    Action::make('edit-blueprint')
+                    EditRelatedAction::make('edit-blueprint')
+                        ->related(static fn (PageModel $record): mixed => $record->getRelationValue('blueprint'))
                         ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Blueprint->permission('update')))
                         ->schema(fn (Schema $schema, PageModel $record): Schema => BlueprintResource::form($schema->record($record->blueprint)))
                         ->fillForm(function (PageModel $record): array {
@@ -140,14 +159,7 @@ class PagesTable implements TableConfigurator
                         ->modalWidth(Width::ScreenLarge)
                         ->slideOver()
                         ->hidden(fn (PageModel $record): bool => ! $record->blueprint instanceof Blueprint || $record->blueprint->trashed())
-                        ->modalHeading(
-                            fn (PageModel $record): string => $record->blueprint->name,
-                        )
-                        ->mutateDataUsing(function (array $data, PageModel $record): array {
-                            $data['type'] = self::blueprintTypeName($record->blueprint);
-
-                            return $data;
-                        })
+                        ->modalHeading(fn (PageModel $record): string => BlueprintFormHeading::edit($record->blueprint))
                         ->action(function (PageModel $record, array $data): void {
                             $blueprint = $record->blueprint;
 
@@ -277,7 +289,7 @@ class PagesTable implements TableConfigurator
                 ->native(false)
                 ->options([
                     'no_active_url' => __('capell-admin::table.page_availability_no_active_url'),
-                    'some_urls_disabled' => __('capell-admin::table.page_availability_some_urls_disabled'),
+                    'some_urls_disabled' => __('capell-admin::table.page_availability_filter_some_off'),
                 ])
                 ->query(self::applyAvailabilityFilterQuery(...))
                 ->indicateUsing(self::indicateAvailabilityFilter(...)),
@@ -381,6 +393,12 @@ class PagesTable implements TableConfigurator
         );
     }
 
+    /** Site choices stay hidden until there is a second site. */
+    public static function hasOneSite(): bool
+    {
+        return self::totalSites() <= 1;
+    }
+
     /** An account with no assigned site sees no records at all; say why instead of offering to create the first one. */
     protected static function hasNoAssignedSite(): bool
     {
@@ -435,9 +453,10 @@ class PagesTable implements TableConfigurator
         $records->each(self::afterRecordDeleted(...));
     }
 
+    /** A click on a page always opens its details. */
     protected static function getRecordUrl(PageModel $record): ?string
     {
-        return ResolvePageEditorProviderAction::run($record)['url'];
+        return GetEditPageResourceUrlAction::run($record);
     }
 
     /**
@@ -532,7 +551,7 @@ class PagesTable implements TableConfigurator
     {
         return match ($data['value'] ?? null) {
             'no_active_url' => (string) __('capell-admin::table.page_availability_no_active_url'),
-            'some_urls_disabled' => (string) __('capell-admin::table.page_availability_some_urls_disabled'),
+            'some_urls_disabled' => (string) __('capell-admin::table.page_availability_filter_some_off'),
             default => null,
         };
     }
@@ -761,7 +780,8 @@ class PagesTable implements TableConfigurator
                 'children' => fn (Builder $query): Builder => SiteAccess::current()->scope($query),
                 'pageUrls',
             ])
-            ->tap(resolve(PageTableStatusResolver::class)->modifyQuery(...));
+            ->tap(resolve(PageTableStatusResolver::class)->modifyQuery(...))
+            ->tap(PageAddressReasons::readWith(...));
     }
 
     protected static function isTableColumnVisible(HasTable $livewire, string $column): bool
@@ -836,17 +856,10 @@ class PagesTable implements TableConfigurator
             : null;
     }
 
-    protected static function blueprintTypeName(Blueprint $record): string
+    /** Where a package's own editor for this page opens, for a page and a person it is offered to. */
+    protected static function getVisualEditorUrl(PageModel $record): ?string
     {
-        $type = $record->getRawOriginal('type');
-
-        if (is_string($type) && $type !== '') {
-            return $type;
-        }
-
-        $type = $record->getAttribute('type');
-
-        return $type instanceof PageTypeData ? $type->name : '';
+        return self::hasDeletedType($record) ? null : resolve(ResolvePageEditorProviderAction::class)->editorUrl($record);
     }
 
     protected static function getLayoutRecordUrl(PageModel $record): ?string
@@ -854,12 +867,6 @@ class PagesTable implements TableConfigurator
         return $record->layout instanceof Layout && auth()->user()?->can('update', $record->layout) === true
             ? AdminSurfaceLookup::resource(ResourceEnum::Layout)::getUrl('edit', ['record' => $record->layout])
             : null;
-    }
-
-    /** Site choices stay hidden until there is a second site. */
-    protected static function hasOneSite(): bool
-    {
-        return self::totalSites() <= 1;
     }
 
     protected static function shouldHideSiteColumn(HasTable $livewire): bool
@@ -893,7 +900,8 @@ class PagesTable implements TableConfigurator
         }
 
         $displayUrl = e(PageUrlPresenter::displayUrl($pageUrl));
-        $fullUrl = PageUrlPresenter::fullUrl($pageUrl);
+        // An address that visitors cannot open here is no link: another page may answer there.
+        $fullUrl = VisitorAccess::canOpen($record, $pageUrl) ? PageUrlPresenter::fullUrl($pageUrl) : null;
 
         if ($fullUrl === null) {
             return new HtmlString($displayUrl);

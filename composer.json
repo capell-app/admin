@@ -1,6 +1,6 @@
 {
     "name": "capell-app/admin",
-    "description": "Filament administration, page editing, recovery, settings, and operations for Capell CMS.",
+    "description": "Filament administration, page editing, recovery, settings, and operations for Capell CMS. Part of capell-app/capell and installed with it.",
     "type": "library",
     "keywords": [
         "capell",
@@ -17,8 +17,8 @@
     "license": "MIT",
     "authors": [
         {
-            "name": "Howdu",
-            "email": "capell.app26@gmail.com",
+            "name": "Capell",
+            "email": "appcapello@gmail.com",
             "role": "Developer"
         }
     ],
@@ -29,7 +29,7 @@
         "ext-simplexml": "*",
         "amidesfahani/filament-tinyeditor": "^4.0|^5.0",
         "bezhansalleh/filament-shield": "^4.3",
-        "capell-app/core": "^1.0.100",
+        "capell-app/core": "^1.0.101",
         "codewithdennis/filament-select-tree": "^4.0",
         "filament/filament": "^5.12.1",
         "filament/spatie-laravel-media-library-plugin": "^5.12.1",
@@ -51,8 +51,11 @@
         "ueberdosis/tiptap-php": "^2.2"
     },
     "conflict": {
-        "capell-app/publishing-studio": "<=1.0.68",
+        "capell-app/publishing-studio": "<=1.0.69",
         "firebase/php-jwt": "<7.0.0"
+    },
+    "suggest": {
+        "laravel/slack-notification-channel": "Lets people receive Capell's notifications in Slack (^3.7)."
     },
     "autoload": {
         "psr-4": {

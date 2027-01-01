@@ -14,6 +14,7 @@ use Capell\Admin\Enums\MediaHealthIssueEnum;
 use Capell\Admin\Enums\ResourceEnum;
 use Capell\Admin\Enums\TableLayoutEnum;
 use Capell\Admin\Filament\Actions\EditAction;
+use Capell\Admin\Filament\Actions\EditRelatedAction;
 use Capell\Admin\Filament\Actions\ForceDeleteAction;
 use Capell\Admin\Filament\Actions\RestoreRecordAction;
 use Capell\Admin\Filament\Components\Forms\FileUpload;
@@ -26,6 +27,7 @@ use Capell\Admin\Filament\ListKit\ListKit;
 use Capell\Admin\Filament\Resources\Blueprints\BlueprintResource;
 use Capell\Admin\Filament\Resources\Blueprints\Tables\BlueprintsTable;
 use Capell\Admin\Filament\Resources\Languages\LanguageResource;
+use Capell\Admin\Filament\Resources\Media\Actions\DeleteMediaTableAction;
 use Capell\Admin\Filament\Resources\Media\Actions\RepairMediaHealthBulkAction;
 use Capell\Admin\Filament\Resources\Media\Actions\SetMediaDetailsBulkAction;
 use Capell\Admin\Filament\Resources\PageUrls\PageUrlResource;
@@ -33,10 +35,13 @@ use Capell\Admin\Filament\Resources\Redirects\RedirectResource;
 use Capell\Admin\Filament\Resources\Themes\Tables\ThemesTable;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
 use Capell\Admin\Support\AdminSurfaceLookup;
+use Capell\Admin\Support\Blueprints\BlueprintFormHeading;
 use Capell\Admin\Support\Media\LibraryUploadRule;
 use Capell\Admin\Support\Media\MediaDisplay;
 use Capell\Admin\Support\Media\MediaOwnerUsage;
+use Capell\Admin\Support\Media\MediaUseFinder;
 use Capell\Admin\Support\Media\RestoredPhotosMessage;
+use Capell\Admin\Support\Notifications\FailureReason;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Admin\Support\Users\AccountQuestionMemo;
 use Capell\Core\Contracts\Pageable;
@@ -52,6 +57,7 @@ use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\TermPropertyValue;
 use Capell\Core\Models\Theme;
 use Capell\Core\Support\Browser\ClipboardScript;
+use Capell\Core\Support\Content\RecordTypeName;
 use Capell\Core\Support\Database\TextKey;
 use Capell\Core\Support\Media\ExternalVideoUrl;
 use Capell\Core\Support\Media\MediaUse;
@@ -68,8 +74,10 @@ use Filament\Support\Enums\FontWeight;
 use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\ImageColumn;
+use Filament\Tables\Columns\Layout\Split;
 use Filament\Tables\Columns\Layout\Stack;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Columns\ViewColumn;
 use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TrashedFilter;
@@ -91,8 +99,6 @@ use Throwable;
 
 class MediaTable implements TableConfigurator
 {
-    private const string UnknownSize = '—';
-
     #[Override]
     public static function configure(Table $table): Table
     {
@@ -145,7 +151,7 @@ class MediaTable implements TableConfigurator
                     ->options(fn (): array => collect(Relation::morphMap())
                         ->filter(fn (string $class, string $alias): bool => class_exists($class))
                         ->unique()
-                        ->mapWithKeys(fn (string $class, string $alias): array => [$alias => Str::headline(class_basename($class))])
+                        ->mapWithKeys(fn (string $class, string $alias): array => [$alias => RecordTypeName::one($class)])
                         ->sort()
                         ->all())
                     ->searchable(),
@@ -207,11 +213,27 @@ class MediaTable implements TableConfigurator
                             ? (string) __('capell-admin::media_links.private_help')
                             : null),
                     self::replaceFileAction(),
-                    ForceDeleteAction::make(),
+                    DeleteMediaTableAction::make(),
+                    DeleteMediaTableAction::reason(),
+                    // The file is gone from the disk with the record, so a transaction could only bring back a record without its file.
+                    ForceDeleteAction::make()
+                        ->databaseTransaction(false)
+                        ->disabled(fn (Media $record): bool => self::neededInTrash($record))
+                        ->tooltip(fn (Media $record): ?string => self::neededInTrash($record) ? resolve(MediaUseFinder::class)->for($record)->reason(false) : null)
+                        ->before(function (Media $record, ForceDeleteAction $action): void {
+                            // Asked again at the moment of deleting, when the file is gone for good.
+                            resolve(MediaUseFinder::class)->fresh($record);
+
+                            if (self::neededInTrash($record)) {
+                                $action->halt();
+                            }
+                        }),
                 ])
                     ->label(__('capell-admin::media.more_actions'))
                     ->iconButton()
-                    ->color('gray'),
+                    ->color('gray')
+                    // Centred on its button: a menu with a sentence in it would otherwise leave a phone's screen.
+                    ->dropdownPlacement('bottom'),
             ])
             ->toolbarActions([
                 Action::make('switch-layout')
@@ -237,7 +259,15 @@ class MediaTable implements TableConfigurator
             ])
             ->defaultSort('id', 'desc');
 
-        return $grid ? $table->contentGrid(['md' => 2, 'lg' => 3, 'xl' => 4]) : $table;
+        // capell-admin.css puts as many cards in a row as the list has room for.
+        return $grid
+            ? $table
+                ->contentGrid(['default' => 1])
+                ->extraAttributes(['class' => 'capell-media-cards'], merge: true)
+                ->recordClasses('capell-media-card')
+                // The name is the link, and covers the picture: a card that is a link itself cannot hold others.
+                ->recordUrl(null)
+            : $table;
     }
 
     /** Pages that do not remember a layout keep the full list of columns. */
@@ -318,14 +348,17 @@ class MediaTable implements TableConfigurator
 
         // The list kit passes a model-agnostic builder; it is always the media query.
         return match ($value) { // @phpstan-ignore return.type (the list kit builder is always the media query)
-            'used' => MediaUse::whereUsed($query), // @phpstan-ignore argument.type (the list kit builder is always the media query)
-            'unused' => MediaUse::whereUnused($query), // @phpstan-ignore argument.type (the list kit builder is always the media query)
+            'used' => $query->where(function (Builder $used): void {
+                MediaUse::whereUsed($used); // @phpstan-ignore argument.type (the list kit builder is always the media query)
+                $used->orWhereKey(resolve(MediaUseFinder::class)->linkedKeys());
+            }),
+            'unused' => MediaUse::whereUnused($query)->whereKeyNot(resolve(MediaUseFinder::class)->linkedKeys()), // @phpstan-ignore argument.type (the list kit builder is always the media query)
             default => $query,
         };
     }
 
     /**
-     * Files with no rights credit in any language, found in SQL so the Rights credit needed tile and filter never
+     * Files with no rights credit in any language, found in SQL so the No credit added tile and filter never
      * load the whole library. The health badge on a card judges the default language only, so a file credited
      * in a non-default language only is not counted here.
      *
@@ -364,6 +397,82 @@ class MediaTable implements TableConfigurator
         return $query->whereKey($matchingIds === [] ? [0] : $matchingIds);
     }
 
+    public static function replaceFileAction(): Action
+    {
+        return Action::make('replace-file')
+            ->label(__('capell-admin::media.replace_file'))
+            ->icon(Heroicon::OutlinedArrowUpTray)
+            ->color('gray')
+            // Shown but switched off when only the review stands in the way, so it can say whom to ask.
+            ->authorize(fn (Media $record): bool => Gate::allows('update', $record) || self::reviewNotice($record) !== null)
+            ->disabled(fn (Media $record): bool => self::reviewNotice($record) !== null)
+            ->tooltip(fn (Media $record): ?string => self::reviewNotice($record))
+            // A linked video has no stored file to replace.
+            ->visible(fn (Media $record): bool => $record->isFileBacked())
+            ->schema([
+                Text::make(__('capell-admin::media.replacement_metadata_notice')),
+                Text::make(__('capell-admin::media_usage.replace_everywhere'))
+                    ->visible(fn (Media $record): bool => resolve(MediaUseFinder::class)->for($record)->preventsDeletion()),
+                FileUpload::make('replacement')
+                    // This upload-only field has no existing paths on the Media record.
+                    ->model([])
+                    ->disk('local')
+                    ->directory('media-replacements')
+                    ->preventFilePathTampering()
+                    ->rule(new LibraryUploadRule)
+                    ->maxSize(LibraryUploadRule::maximumKilobytes())
+                    ->label(__('capell-admin::media.replacement_file'))
+                    ->helperText(__('capell-admin::media.upload_file_limit', ['limit' => LibraryUploadRule::maximumSize()]))
+                    ->required(),
+            ])
+            ->action(function (Media $record, array $data): void {
+                // Filament FileUpload stores the file to the local disk and
+                // returns a disk-relative path. Convert it to an absolute path.
+                $diskRelativePath = is_array($data['replacement'] ?? null)
+                    ? (string) array_values($data['replacement'])[0]
+                    : (string) ($data['replacement'] ?? '');
+
+                if ($diskRelativePath === '') {
+                    return;
+                }
+
+                $absolutePath = Storage::disk('local')->path($diskRelativePath);
+
+                try {
+                    $result = ReplaceMediaFileAction::run($record, $absolutePath);
+                } catch (Throwable $throwable) {
+                    Notification::make()
+                        ->title(__('capell-admin::media.replace_file_failed'))
+                        ->body(FailureReason::of($throwable)->toHtml())
+                        ->danger()
+                        ->send();
+
+                    return;
+                }
+
+                $notification = Notification::make()->title(__('capell-admin::media.replace_file_success'));
+
+                if ($result->cleanupWarning !== null) {
+                    $notification->body(__('capell-admin::media.replace_file_cleanup_warning'))->warning();
+                } else {
+                    $notification->success();
+                }
+
+                $reviewUrl = $record->isImage() && $result->cleanupWarning === null ? self::getUsageUrl($record) : null;
+
+                if ($reviewUrl !== null) {
+                    $notification->body(__('capell-admin::media.replace_file_review_prompt'));
+                    $notification->actions([
+                        Action::make('review-descriptions')
+                            ->label(__('capell-admin::media.review_descriptions'))
+                            ->url($reviewUrl),
+                    ]);
+                }
+
+                $notification->send();
+            });
+    }
+
     /**
      * Cards use Filament's own table layout: a Stack per record in a content grid.
      * Each card reads the file's health once, which is the one extra query per card.
@@ -374,15 +483,14 @@ class MediaTable implements TableConfigurator
     {
         return [
             Stack::make([
-                ImageColumn::make('preview')
+                ViewColumn::make('preview')
                     ->label(__('capell-admin::media.preview'))
                     ->state(fn (Media $record): ?string => self::isVideo($record) || $record->isImage() ? self::previewUrl($record) : null)
-                    ->imageHeight('10rem')
-                    ->imageWidth('100%')
-                    ->extraImgAttributes(['loading' => 'lazy', 'alt' => '']),
+                    ->view('capell-admin::filament.resources.media.card-picture'),
                 TextColumn::make('name')
                     ->label(__('capell-admin::table.name'))
                     ->state(MediaDisplay::name(...))
+                    ->extraAttributes(['class' => 'capell-media-card-name'])
                     ->weight(FontWeight::Medium)
                     ->searchable(['name', 'file_name'])
                     ->sortable()
@@ -404,17 +512,20 @@ class MediaTable implements TableConfigurator
                     ->label(__('capell-admin::table.health_state'))
                     ->state(fn (Media $record): ?string => self::healthIssue($record)?->label())
                     ->badge()
-                    ->color('danger')
+                    ->color(fn (Media $record): string => self::healthColor($record, 'danger'))
                     ->tooltip(fn (Media $record): string => self::healthTooltip($record)),
-                TextColumn::make('card_owner')
-                    ->label(__('capell-admin::media.attached_to'))
-                    ->state(fn (Media $record): string => self::getOwnerLabel($record) ?? (string) __('capell-admin::media.not_attached'))
-                    ->url(fn (Media $record): ?string => self::getOwnerUrl($record))
-                    ->color('gray'),
-                TextColumn::make('card_size')
-                    ->label(__('capell-admin::table.size'))
-                    ->state(fn (Media $record): string => ($size = self::knownSize($record)) === null ? self::UnknownSize : Number::fileSize($size))
-                    ->color('gray'),
+                Split::make([
+                    TextColumn::make('card_owner')
+                        ->label(__('capell-admin::media.attached_to'))
+                        ->state(fn (Media $record): string => self::getOwnerLabel($record) ?? (string) __('capell-admin::media.not_attached'))
+                        ->url(fn (Media $record): ?string => self::getOwnerUrl($record))
+                        ->color('gray'),
+                    TextColumn::make('card_size')
+                        ->label(__('capell-admin::table.size'))
+                        ->state(fn (Media $record): ?string => ($size = self::knownSize($record)) === null ? null : Number::fileSize($size))
+                        ->color('gray')
+                        ->grow(false),
+                ]),
             ])->space(2),
         ];
     }
@@ -458,13 +569,11 @@ class MediaTable implements TableConfigurator
                 ->numeric()
                 ->sortable()
                 ->getStateUsing(fn (Media $record): ?int => self::knownSize($record))
-                ->formatStateUsing(fn (?int $state): string => $state === null ? self::UnknownSize : Number::fileSize($state))
-                ->placeholder(self::UnknownSize)
-                ->tooltip(fn (Media $record): ?string => self::knownSize($record) === null ? (string) __('capell-admin::media.size_unknown_linked') : null)
+                ->formatStateUsing(fn (?int $state): ?string => $state === null ? null : Number::fileSize($state))
                 ->toggleable(),
             TextColumn::make('model_type')
                 ->label(__('capell-admin::table.type'))
-                ->formatStateUsing(fn (?string $state): ?string => $state !== null ? Str::of(class_basename($state))->headline()->toString() : null)
+                ->formatStateUsing(fn (?string $state): ?string => $state !== null ? RecordTypeName::one($state) : null)
                 ->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('model_id')
                 ->label(__('capell-admin::table.record'))
@@ -481,13 +590,11 @@ class MediaTable implements TableConfigurator
                 ->label(__('capell-admin::table.usage'))
                 ->color(fn (int $state): ?string => $state === 0 ? 'gray' : null)
                 ->getStateUsing(fn (Media $record): int => (int) $record->getAttribute('tracked_usage_count'))
-                ->formatStateUsing(fn (Media $record, int $state): string => $state === 0
-                    ? self::zeroUsageLabel($record)
-                    : self::usageLabel($record))
+                ->formatStateUsing(fn (Media $record): string => self::usageLabel($record))
                 ->tooltip(fn (int $state): string => $state === 0
                     ? self::noTrackedUsageTooltip()
                     : trans_choice('capell-admin::table.asset_usage_count_tooltip', $state, ['count' => $state]))
-                ->url(fn (Media $record, int $state): ?string => $state > 0 ? self::getUsageUrl($record) : null)
+                ->url(fn (Media $record, int $state): ?string => $state > 0 || resolve(MediaUseFinder::class)->for($record)->places !== [] ? self::getUsageUrl($record) : null)
                 ->toggleable(),
             // A badge only when there is something to fix, as on the cards: a healthy file shows none,
             // and Unused is already said by the usage column.
@@ -496,7 +603,7 @@ class MediaTable implements TableConfigurator
                 ->badge()
                 ->getStateUsing(fn (Media $record): ?string => self::healthIssue($record)?->value)
                 ->formatStateUsing(fn (string $state): string => MediaHealthIssueEnum::tryFrom($state)?->label() ?? $state)
-                ->color('warning')
+                ->color(fn (Media $record): string => self::healthColor($record, 'warning'))
                 ->tooltip(fn (Media $record): ?string => self::healthIssue($record) instanceof MediaHealthIssueEnum ? self::healthTooltip($record) : null)
                 ->toggleable(),
             DateColumn::make('created_at'),
@@ -511,7 +618,7 @@ class MediaTable implements TableConfigurator
             return null;
         }
 
-        $type = class_basename($model::class);
+        $type = RecordTypeName::one($model);
 
         // An address has neither a name nor a title.
         $named = array_find(
@@ -520,7 +627,7 @@ class MediaTable implements TableConfigurator
         );
         $name = $named === null ? '#' . $model->getKey() : (string) $model->getAttribute($named);
 
-        return (string) __('capell-admin::media.used_in_label', ['type' => Str::headline($type), 'name' => $name]);
+        return (string) __('capell-admin::media.used_in_label', ['type' => $type, 'name' => $name]);
     }
 
     /** @param array<string, mixed> $data */
@@ -618,22 +725,6 @@ class MediaTable implements TableConfigurator
             : (string) __('capell-admin::media.not_used_accessible');
     }
 
-    /** An item attached to a record is in use there, so say only that it is not used anywhere else. */
-    protected static function zeroUsageLabel(Media $media): string
-    {
-        if ((bool) $media->getAttribute('is_used')) {
-            return (string) __('capell-admin::media_usage.used_out_of_sight');
-        }
-
-        if (self::getOwnerLabel($media) === null) {
-            return self::noTrackedUsageLabel();
-        }
-
-        return SiteAccess::current()->isGlobal()
-            ? (string) __('capell-admin::media.not_used_elsewhere')
-            : (string) __('capell-admin::media.not_used_elsewhere_accessible');
-    }
-
     protected static function noTrackedUsageTooltip(): string
     {
         return (string) __(SiteAccess::current()->isGlobal()
@@ -675,14 +766,15 @@ class MediaTable implements TableConfigurator
             ]));
     }
 
+    /** "Used on 3 pages" or "Not used": why that keeps a file stands with its Delete. */
     private static function usageLabel(Media $media): string
     {
-        $usage = (int) $media->getAttribute('tracked_usage_count');
+        $use = resolve(MediaUseFinder::class)->for($media);
 
         return match (true) {
-            $usage === 0 => self::zeroUsageLabel($media),
-            $usage === 1 && $media->model instanceof Pageable && (int) $media->getAttribute('owner_usage_count') === 1 => (string) __('capell-admin::media_usage.used_on_one_page'),
-            default => trans_choice('capell-admin::media.usage_count', $usage, ['count' => $usage]),
+            ! $use->certain => (string) __('capell-admin::media_usage.use_unknown'),
+            $use->total() > 0 => $use->summary(),
+            default => (string) __('capell-admin::media_usage.not_used_short'),
         };
     }
 
@@ -694,6 +786,12 @@ class MediaTable implements TableConfigurator
         return in_array($health, [MediaHealthIssueEnum::Healthy->value, MediaHealthIssueEnum::Unused->value], true)
             ? null
             : MediaHealthIssueEnum::tryFrom($health);
+    }
+
+    /** Every new file starts without a credit, and somebody's own file needs none, so that is a quiet note. */
+    private static function healthColor(Media $media, string $colour): string
+    {
+        return self::healthIssue($media) === MediaHealthIssueEnum::MissingRights ? 'gray' : $colour;
     }
 
     /** Who can change a file visitors see, for somebody who may look at it but not publish there. */
@@ -713,78 +811,11 @@ class MediaTable implements TableConfigurator
         return $notice;
     }
 
-    private static function replaceFileAction(): Action
+    /** A file in the trash that something still points at, so it may not be removed for good. */
+    private static function neededInTrash(Media $media): bool
     {
-        return Action::make('replace-file')
-            ->label(__('capell-admin::media.replace_file'))
-            ->icon(Heroicon::OutlinedArrowUpTray)
-            ->color('gray')
-            // Shown but switched off when only the review stands in the way, so it can say whom to ask.
-            ->authorize(fn (Media $record): bool => Gate::allows('update', $record) || self::reviewNotice($record) !== null)
-            ->disabled(fn (Media $record): bool => self::reviewNotice($record) !== null)
-            ->tooltip(fn (Media $record): ?string => self::reviewNotice($record))
-            // A linked video has no stored file to replace.
-            ->visible(fn (Media $record): bool => $record->isFileBacked())
-            ->schema([
-                Text::make(__('capell-admin::media.replacement_metadata_notice')),
-                FileUpload::make('replacement')
-                    // This upload-only field has no existing paths on the Media record.
-                    ->model([])
-                    ->disk('local')
-                    ->directory('media-replacements')
-                    ->preventFilePathTampering()
-                    ->rule(new LibraryUploadRule)
-                    ->maxSize(LibraryUploadRule::maximumKilobytes())
-                    ->label(__('capell-admin::media.replacement_file'))
-                    ->helperText(__('capell-admin::media.upload_file_limit', ['limit' => LibraryUploadRule::maximumSize()]))
-                    ->required(),
-            ])
-            ->action(function (Media $record, array $data): void {
-                // Filament FileUpload stores the file to the local disk and
-                // returns a disk-relative path. Convert it to an absolute path.
-                $diskRelativePath = is_array($data['replacement'] ?? null)
-                    ? (string) array_values($data['replacement'])[0]
-                    : (string) ($data['replacement'] ?? '');
-
-                if ($diskRelativePath === '') {
-                    return;
-                }
-
-                $absolutePath = Storage::disk('local')->path($diskRelativePath);
-
-                try {
-                    $result = ReplaceMediaFileAction::run($record, $absolutePath);
-                } catch (Throwable $throwable) {
-                    Notification::make()
-                        ->title(__('capell-admin::media.replace_file_failed'))
-                        ->body($throwable->getMessage())
-                        ->danger()
-                        ->send();
-
-                    return;
-                }
-
-                $notification = Notification::make()->title(__('capell-admin::media.replace_file_success'));
-
-                if ($result->cleanupWarning !== null) {
-                    $notification->body(__('capell-admin::media.replace_file_cleanup_warning'))->warning();
-                } else {
-                    $notification->success();
-                }
-
-                $reviewUrl = $record->isImage() && $result->cleanupWarning === null ? self::getUsageUrl($record) : null;
-
-                if ($reviewUrl !== null) {
-                    $notification->body(__('capell-admin::media.replace_file_review_prompt'));
-                    $notification->actions([
-                        Action::make('review-descriptions')
-                            ->label(__('capell-admin::media.review_descriptions'))
-                            ->url($reviewUrl),
-                    ]);
-                }
-
-                $notification->send();
-            });
+        return $media->trashed() && (MediaUse::isNeededInTrash($media)
+            || in_array((int) $media->getKey(), resolve(MediaUseFinder::class)->linkedKeys(), true));
     }
 
     private static function isVideo(Media $media): bool
@@ -801,14 +832,15 @@ class MediaTable implements TableConfigurator
         $video = $media->externalVideo();
 
         if ($video instanceof ExternalVideoData) {
-            // Only a provider thumbnail rebuilt from the canonical link is shown;
+            // Our own copy of the picture, else only a provider thumbnail rebuilt from the canonical link;
             // a file link has none, so it never manufactures a storage URL.
-            $thumbnail = ExternalVideoUrl::canonical($video)?->thumbnailUrl;
+            $thumbnail = $media->videoPoster()?->url() ?? ExternalVideoUrl::canonical($video)?->thumbnailUrl;
 
             return $thumbnail === null || $thumbnail === '' ? null : $thumbnail;
         }
 
-        return $media->original_url;
+        // The file of a film is no picture, so a film without one shows none.
+        return self::isVideo($media) ? $media->videoPoster()?->url() : $media->original_url;
     }
 
     /** Linked videos record no size of their own unless a file link's size was resolved. */
@@ -825,7 +857,8 @@ class MediaTable implements TableConfigurator
 
     private static function editThemeOwnerAction(): Action
     {
-        return Action::make('edit-owner-theme')
+        return EditRelatedAction::make('edit-owner-theme')
+            ->related(static fn (Media $record): mixed => $record->getRelationValue('model'))
             ->label(__('capell-admin::button.edit_theme'))
             ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Theme->permission('update')))
             ->schema(fn (Schema $schema, Media $record): Schema => ThemeResource::form($schema->record($record->model)))
@@ -841,26 +874,18 @@ class MediaTable implements TableConfigurator
 
     private static function editBlueprintOwnerAction(): Action
     {
-        return Action::make('edit-owner-blueprint')
+        return EditRelatedAction::make('edit-owner-blueprint')
+            ->related(static fn (Media $record): mixed => $record->getRelationValue('model'))
             ->label(__('capell-admin::button.edit_blueprint'))
             ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Blueprint->permission('update')))
             ->schema(fn (Schema $schema, Media $record): Schema => BlueprintResource::form($schema->record($record->model)))
             ->fillForm(fn (Media $record): array => $record->model instanceof Blueprint
                 ? [...$record->model->attributesToArray(), 'type' => BlueprintsTable::recordTypeName($record->model)]
                 : [])
-            ->modalHeading(fn (Media $record): string => $record->model instanceof Blueprint ? $record->model->name : '')
+            ->modalHeading(fn (Media $record): string => BlueprintFormHeading::edit($record->model instanceof Blueprint ? $record->model : null))
             ->slideOver()
             ->modalWidth(Width::ScreenLarge)
             ->hidden(fn (Media $record): bool => ! $record->model instanceof Blueprint || $record->model->trashed())
-            ->mutateDataUsing(function (array $data, Media $record): array {
-                if (! $record->model instanceof Blueprint) {
-                    return $data;
-                }
-
-                $data['type'] = BlueprintsTable::recordTypeName($record->model);
-
-                return $data;
-            })
             ->action(function (Media $media, array $data): void {
                 if (! $media->model instanceof Blueprint) {
                     return;
@@ -872,7 +897,8 @@ class MediaTable implements TableConfigurator
 
     private static function editLanguageOwnerAction(): Action
     {
-        return Action::make('edit-owner-language')
+        return EditRelatedAction::make('edit-owner-language')
+            ->related(static fn (Media $record): mixed => $record->getRelationValue('model'))
             ->label(__('filament-actions::edit.single.label'))
             ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Language->permission('update')))
             ->schema(fn (Schema $schema, Media $record): Schema => LanguageResource::form($schema->record($record->model)))
@@ -884,7 +910,8 @@ class MediaTable implements TableConfigurator
 
     private static function editPageUrlOwnerAction(): Action
     {
-        return Action::make('edit-owner-page-url')
+        return EditRelatedAction::make('edit-owner-page-url')
+            ->related(static fn (Media $record): mixed => $record->getRelationValue('model'))
             ->label(__('capell-admin::generic.edit_page_url'))
             ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::PageUrl->permission('update')))
             ->schema(fn (Schema $schema, Media $record): Schema => PageUrlResource::form($schema->record($record->model)))
@@ -896,7 +923,8 @@ class MediaTable implements TableConfigurator
 
     private static function editRedirectOwnerAction(): Action
     {
-        return Action::make('edit-owner-redirect')
+        return EditRelatedAction::make('edit-owner-redirect')
+            ->related(static fn (Media $record): mixed => $record->getRelationValue('model'))
             ->label(__('capell-admin::generic.edit_redirect'))
             ->authorize(fn (Media $record): bool => $record->model instanceof PageUrl && Gate::allows('update', $record->model))
             ->schema(fn (Schema $schema, Media $record): Schema => RedirectResource::form($schema->record($record->model)))

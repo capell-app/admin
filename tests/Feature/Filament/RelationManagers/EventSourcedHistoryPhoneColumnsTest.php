@@ -15,8 +15,8 @@ require_once dirname(__DIR__, 6) . '/tests/Support/DomQuery.php';
 
 uses(CreatesAdminUser::class)->group('admin');
 
-it('keeps the change, when and live marker on a phone and moves the other version columns to wider screens', function (): void {
-    // Catches: every version column showing at 390 wide, pushing "Changed by" and "When" off the right edge.
+it('shows the change, who made it, when and the live marker on a phone, each version as a block of its own', function (): void {
+    // Catches: nobody can see on a phone who changed what, or has to swipe sideways for it.
     test()->actingAsAdmin();
     $page = Page::factory()->site(Site::factory()->withTranslations()->createOne())->createOne();
     Translation::factory()->translatable($page)->language(Language::factory()->createOne())->create(['title' => 'First']);
@@ -25,8 +25,9 @@ it('keeps the change, when and live marker on a phone and moves the other versio
 
     $html = Livewire::test(EventSourcedHistoryRelationManager::class, ['ownerRecord' => $page, 'pageClass' => EditPage::class])->html();
 
-    expect(versionHistoryHeaders($html, true))->toEqualCanonicalizing(['Version', 'Changed by', 'Type'])
-        ->and(versionHistoryHeaders($html, false))->toContain('Change', 'When');
+    expect(versionHistoryHeaders($html, true))->toEqualCanonicalizing(['Version', 'Type'])
+        ->and(versionHistoryHeaders($html, false))->toContain('Change', 'Changed by', 'When')
+        ->and($html)->toContain('fi-ta-table-stacked-on-mobile');
 });
 
 /** @return list<string> */
@@ -44,3 +45,16 @@ function versionHistoryHeaders(string $html, bool $hiddenOnPhone): array
 
     return $headers;
 }
+
+it('puts the focus on the history panel itself, so a phone does not scroll to a column heading', function (): void {
+    // Catches: opening History focusing the "When" heading, which in German sits far enough right to push Restore off screen.
+    test()->actingAsAdmin();
+    $page = Page::factory()->site(Site::factory()->withTranslations()->createOne())->createOne();
+
+    $action = Livewire::test(EditPage::class, ['record' => $page->getKey()])
+        ->mountAction('versionHistory')
+        ->instance()
+        ->getMountedAction();
+
+    expect($action?->getExtraModalWindowAttributes())->toMatchArray(['autofocus' => true, 'tabindex' => '-1']);
+});

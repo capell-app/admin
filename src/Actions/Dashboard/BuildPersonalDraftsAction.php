@@ -4,17 +4,19 @@ declare(strict_types=1);
 
 namespace Capell\Admin\Actions\Dashboard;
 
-use Capell\Admin\Actions\Pages\ResolvePageEditorProviderAction;
+use Capell\Admin\Contracts\Dashboard\DraftsSentForReview;
 use Capell\Admin\Data\Dashboard\DashboardWorkData;
 use Capell\Admin\Data\Dashboard\DashboardWorkItemData;
 use Capell\Admin\Filament\Resources\Pages\PageResource;
 use Capell\Admin\Filament\Resources\Pages\Tables\PagesTable;
 use Capell\Admin\Support\Dashboard\DashboardSiteEvaluator;
+use Capell\Core\Actions\GetEditPageResourceUrlAction;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\Gate;
 
 final class BuildPersonalDraftsAction
@@ -92,8 +94,9 @@ final class BuildPersonalDraftsAction
             $listed[] = $page;
         }
 
-        resolve(ResolvePageEditorProviderAction::class)->prepare($listed);
+        EloquentCollection::make($listed)->loadMissing('blueprint');
         $items = [];
+        $waiting = app()->bound(DraftsSentForReview::class) ? resolve(DraftsSentForReview::class)->waitingAmong($listed) : [];
 
         foreach ($listed as $page) {
             $items[] = new DashboardWorkItemData(
@@ -101,10 +104,10 @@ final class BuildPersonalDraftsAction
                 siteId: (int) $page->site_id,
                 siteName: (string) $page->site->name,
                 title: $page->name,
-                reason: 'draft',
+                reason: in_array((int) $page->getKey(), $waiting, true) ? 'waiting_review' : 'draft',
                 deadline: null,
                 updatedAt: $page->updated_at?->toIso8601String(),
-                editUrl: Gate::forUser($actor)->allows('update', $page) ? ResolvePageEditorProviderAction::run($page)['url'] : null,
+                editUrl: Gate::forUser($actor)->allows('update', $page) ? GetEditPageResourceUrlAction::run($page) : null,
             );
         }
 

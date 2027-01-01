@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Resources\Sites\Tables;
 
 use Capell\Admin\Actions\Sites\BuildSiteDeletionImpactDescriptionAction;
+use Capell\Admin\Actions\Sites\DeleteSiteFromAdminAction;
 use Capell\Admin\Contracts\Extenders\SiteRecordActionExtender;
 use Capell\Admin\Enums\FilamentColorEnum;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Filament\Actions\EditRelatedAction;
 use Capell\Admin\Filament\Actions\ForceDeleteBulkAction;
 use Capell\Admin\Filament\Actions\Table\ReplicateSiteAction;
 use Capell\Admin\Filament\Components\Tables\Actions\EditAction;
@@ -27,10 +29,11 @@ use Capell\Admin\Filament\Resources\Sites\Actions\ExportSitesBulkAction;
 use Capell\Admin\Filament\Resources\Sites\Pages\ListSites;
 use Capell\Admin\Filament\Resources\Themes\Tables\ThemesTable;
 use Capell\Admin\Filament\Resources\Themes\ThemeResource;
+use Capell\Admin\Support\Blueprints\BlueprintFormHeading;
 use Capell\Admin\Support\Media\RestoredPhotosMessage;
 use Capell\Admin\Support\Notifications\DeletedRecordsMessage;
+use Capell\Admin\Support\Notifications\SelectionOutcome;
 use Capell\Admin\Support\Permissions\CapellAbility;
-use Capell\Core\Actions\DeleteSiteAction;
 use Capell\Core\Actions\PreviewSiteDeletionImpactAction;
 use Capell\Core\Actions\RestoreSiteAction;
 use Capell\Core\Data\DeletionImpactData;
@@ -38,7 +41,6 @@ use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Theme;
-use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
@@ -61,7 +63,6 @@ use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
-use Throwable;
 
 class SitesTable implements TableConfigurator
 {
@@ -97,11 +98,11 @@ class SitesTable implements TableConfigurator
             ->recordActions([
                 RestoreAction::make()
                     ->successNotification(RestoredPhotosMessage::addTo(...))
-                    ->failureNotificationTitle(__('capell-admin::message.restore_cascade_denied'))
-                    ->using(fn (Site $record): bool => RestoreSiteAction::run($record)),
+                    ->using(fn (Site $record): bool => RestoreSiteAction::make()->restoreOrSayWhy($record)),
                 EditAction::make(),
                 ActionGroup::make([
-                    Action::make('edit-theme')
+                    EditRelatedAction::make('edit-theme')
+                        ->related(static fn (Site $record): mixed => $record->getRelationValue('theme'))
                         ->label(__('capell-admin::button.edit_theme'))
                         ->icon('heroicon-o-swatch')
                         ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Theme->permission('update')))
@@ -111,7 +112,8 @@ class SitesTable implements TableConfigurator
                         ->modalWidth(Width::ScreenLarge)
                         ->action(fn (Site $record, array $data): mixed => $record->theme->update($data))
                         ->hidden(fn (Site $record): bool => ! $record->theme instanceof Theme || $record->theme->trashed()),
-                    Action::make('edit-blueprint')
+                    EditRelatedAction::make('edit-blueprint')
+                        ->related(static fn (Site $record): mixed => $record->getRelationValue('blueprint'))
                         ->label(__('capell-admin::button.edit_blueprint'))
                         ->icon('heroicon-o-document-duplicate')
                         ->authorize(fn (): bool => CapellAbility::allows(ResourceEnum::Blueprint->permission('update')))
@@ -130,17 +132,13 @@ class SitesTable implements TableConfigurator
                         })
                         ->modalWidth(Width::ScreenLarge)
                         ->slideOver()
-                        ->mutateDataUsing(function (array $data, Site $record): array {
-                            $data['type'] = BlueprintsTable::recordTypeName($record->blueprint);
-
-                            return $data;
-                        })
+                        ->modalHeading(fn (Site $record): string => BlueprintFormHeading::edit($record->blueprint))
                         ->action(fn (Site $record, array $data): Blueprint => BlueprintsTable::updateBlueprint($record->blueprint, $data))
                         ->hidden(fn (Site $record): bool => ! $record->blueprint instanceof Blueprint || $record->blueprint->trashed()),
                     ReplicateSiteAction::make(),
                     DeleteAction::make()
                         ->modalDescription(fn (Site $record): string => static::deletionImpactDescription($record))
-                        ->using(fn (Site $record): bool => DeleteSiteAction::run($record))
+                        ->using(fn (Site $record): bool => DeleteSiteFromAdminAction::run($record))
                         ->successNotification(DeletedRecordsMessage::afterOne(...)),
                     ...collect(app()->tagged(SiteRecordActionExtender::TAG))
                         ->flatMap(fn (SiteRecordActionExtender $extender): array => $extender->actions())
@@ -160,7 +158,6 @@ class SitesTable implements TableConfigurator
                     ->successNotification(RestoredPhotosMessage::addTo(...))
                     ->failureNotification(RestoredPhotosMessage::addTo(...))
                     ->authorizeIndividualRecords('restore')
-                    ->missingBulkProcessingFailureNotificationMessage(__('capell-admin::message.restore_cascade_failed_selection'))
                     ->using(static::restoreBulk(...)),
                 ForceDeleteBulkAction::make()
                     ->authorizeIndividualRecords('forceDelete'),
@@ -195,23 +192,7 @@ class SitesTable implements TableConfigurator
      */
     protected static function deleteBulk(DeleteBulkAction $action, EloquentCollection|Collection|LazyCollection $records): void
     {
-        $isFirstException = true;
-
-        $records->each(function (Site $site) use ($action, &$isFirstException): void {
-            try {
-                if (! DeleteSiteAction::run($site)) {
-                    $action->reportBulkProcessingFailure();
-                }
-            } catch (Throwable $throwable) {
-                $action->reportBulkProcessingFailure();
-
-                if ($isFirstException) {
-                    report($throwable);
-
-                    $isFirstException = false;
-                }
-            }
-        });
+        SelectionOutcome::of($action)->each($records, static fn (Site $site): bool => DeleteSiteFromAdminAction::run($site));
     }
 
     /**
@@ -219,23 +200,7 @@ class SitesTable implements TableConfigurator
      */
     protected static function restoreBulk(RestoreBulkAction $action, EloquentCollection|Collection|LazyCollection $records): void
     {
-        $isFirstException = true;
-
-        $records->each(function (Site $site) use ($action, &$isFirstException): void {
-            try {
-                if (! RestoreSiteAction::run($site)) {
-                    $action->reportBulkProcessingFailure();
-                }
-            } catch (Throwable $throwable) {
-                $action->reportBulkProcessingFailure();
-
-                if ($isFirstException) {
-                    report($throwable);
-
-                    $isFirstException = false;
-                }
-            }
-        });
+        SelectionOutcome::of($action)->each($records, static fn (Site $site): bool => RestoreSiteAction::make()->restoreOrSayWhy($site));
     }
 
     /** @return array<int, mixed> */

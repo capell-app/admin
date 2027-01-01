@@ -9,6 +9,7 @@ use Capell\Admin\Enums\CapellPermission;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\GuidedSetup;
 use Capell\Admin\Filament\Resources\Sites\SiteResource;
+use Capell\Admin\Support\Filament\FilamentPanels;
 use Capell\Admin\Support\Workspace\AdminWorkspacePreferenceStore;
 use Capell\Core\Actions\CreateDefaultLanguagesAction;
 use Capell\Core\Actions\FirstRun\MarkFreshInstallSitesAction;
@@ -32,13 +33,20 @@ use Capell\Core\Models\PageRevision;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Theme;
 use Capell\Core\Support\FirstRun\SitePublicationMilestones;
+use Capell\Core\Support\Install\InstallHelp;
 use Capell\Core\Support\Install\InstallSiteName;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\Core\Support\SiteSpec\SiteSpecApplierRegistry;
+use Capell\Core\Support\SiteSpec\SiteSpecPresetRegistry;
 use Capell\Tests\Support\ClipboardScriptRunner;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
+use Capell\Tests\Support\FilamentNotificationSnapshots;
 use Carbon\CarbonImmutable;
+use Dom\Element;
+use Dom\HTMLDocument;
 use Filament\Actions\Action;
+use Filament\Auth\Pages\Login;
+use Filament\Facades\Filament;
 use Filament\Notifications\Livewire\Notifications;
 use Filament\Notifications\Notification;
 use Filament\Notifications\NotificationMailbox;
@@ -48,8 +56,10 @@ use Illuminate\Foundation\Console\ClosureCommand;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
@@ -57,6 +67,7 @@ use Spatie\MediaLibrary\MediaCollections\Models\Media;
 use Spatie\Permission\Contracts\Permission as PermissionContract;
 use Spatie\Permission\Models\Permission;
 use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\Process\Process;
 
 uses(CreatesAdminUser::class);
 
@@ -184,6 +195,24 @@ it('offers installed page sets, defaults to the install suite and counts the cho
 
     $page->set('data.presetKey', 'studio')->assertSet('data.pageSlugs', ['work', 'services', 'about', 'contact']);
     expect(array_keys($page->instance()->pageOptions()))->toBe(['home', 'work', 'services', 'about', 'contact']);
+});
+
+it('names the kinds of website in German', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+    app()->setLocale('de');
+
+    Livewire::test(GuidedSetup::class)
+        ->assertSee(['Dienstleistung', 'Laden', 'Atelier oder Agentur', 'Startseite, Produkte, Über uns, Anfahrt und Kontakt'])
+        ->assertDontSee(['Service business', 'Shop front', 'Home, Work, Services']);
+});
+
+it('names a kind of website in English as its page set does', function (): void {
+    $texts = require dirname(__DIR__, 4) . '/resources/lang/en/setup.php';
+
+    foreach (resolve(SiteSpecPresetRegistry::class)->all() as $preset) {
+        expect($texts['presets'][$preset->key] ?? null)->toBe(['label' => $preset->label, 'description' => $preset->description]);
+    }
 });
 
 it('creates the chosen pages as private drafts and offers to open the homepage or publish', function (): void {
@@ -336,6 +365,74 @@ function guidedSetupFormsApplier(): ArrayObject
     return $received;
 }
 
+/**
+ * Presses Next as a browser does while another request of the page runs: Livewire has marked what waits for any request,
+ * and the press goes down from the wizard to the button and back up.
+ *
+ * @return int how often the wizard was asked for the next step
+ */
+function guidedSetupPressNextWhileSaving(string $html): int
+{
+    $page = HTMLDocument::createFromString($html, LIBXML_NOERROR);
+    $button = $page->querySelector('[x-on\\:click*="requestNextStep"] button');
+    throw_unless($button instanceof Element, RuntimeException::class, 'The setup page has no Next button.');
+
+    $path = [];
+
+    for ($element = $button; $element instanceof Element; $element = $element->parentElement) {
+        $marked = $element->getAttribute('wire:loading.attr');
+
+        if ($marked !== null && ! $element->hasAttribute('wire:target')) {
+            $element->setAttribute($marked, 'true');
+        }
+
+        $path[] = $element;
+    }
+
+    $elements = array_map(static function (Element $element) use ($button, $path): array {
+        $down = $element->getAttribute('x-on:click.capture');
+        preg_match_all("/closest\('([^']+)'\)/", (string) $down, $selectors);
+
+        return [
+            'attributes' => $element->getAttributeNames(),
+            'down' => $down,
+            'up' => $element->getAttribute('x-on:click'),
+            'closest' => array_map(static fn (string $selector): int|false => array_search($button->closest($selector), $path, true), array_combine($selectors[1], $selectors[1])),
+        ];
+    }, $path);
+
+    $script = <<<'JS_WRAP'
+    const path = JSON.parse(process.argv[1])
+    const elements = path.map(({ attributes }) => {
+        const held = new Set(attributes)
+        return { hasAttribute: (name) => held.has(name), removeAttribute: (name) => held.delete(name) }
+    })
+    let asked = 0
+    let stopped = elements[0].hasAttribute('disabled')
+    const hear = (index, listener) => {
+        if (stopped || !listener) return
+        const $event = {
+            target: { closest: (selector) => elements[path[index].closest[selector]] ?? null },
+            preventDefault() {},
+            stopImmediatePropagation: () => (stopped = true),
+            stopPropagation: () => (stopped = true),
+        }
+        const read = (body) => new Function('$el', '$event', 'requestNextStep', body)
+        let handler
+        try { handler = read('return (' + listener + ')') } catch { handler = read(listener) }
+        handler(elements[index], $event, () => (asked += 1))
+    }
+    for (let index = path.length - 1; index >= 0; index -= 1) hear(index, path[index].down)
+    for (let index = 0; index < path.length; index += 1) hear(index, path[index].up)
+    console.log(asked)
+    JS_WRAP;
+
+    $process = new Process(['node', '--input-type=module', '-e', $script, json_encode($elements, JSON_THROW_ON_ERROR)]);
+    $process->mustRun();
+
+    return (int) trim($process->getOutput());
+}
+
 it('shows the contact form preview and address only while Contact is selected', function (): void {
     $this->actingAsAdmin();
     guidedSetupSite();
@@ -369,6 +466,24 @@ it('shows the contact form preview and address only while Contact is selected', 
         ->assertSet('created', true);
 
     expect(array_filter($received->getArrayCopy()))->toBeEmpty();
+});
+
+it('says beside the address for form messages that it is the own one of the person, and that it can be changed', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+    guidedSetupFormsApplier();
+
+    $html = Livewire::test(GuidedSetup::class)->assertFormFieldVisible('contactEmail')->html();
+    $field = ClipboardScriptRunner::element($html, "//*[contains(concat(' ', normalize-space(@class), ' '), ' fi-fo-field ')][.//input[contains(@id, 'contactEmail')]]");
+
+    expect($field->textContent)->toContain('your own address')->toContain('change it');
+});
+
+it('moves on at the first press of Next while the field just left is still saving', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+
+    expect(guidedSetupPressNextWhileSaving(Livewire::test(GuidedSetup::class)->html()))->toBe(1);
 });
 
 it('validates the contact address before creating pages and passes the corrected address to Form Builder', function (): void {
@@ -530,10 +645,50 @@ it('tells the person what to do next without showing internal error text when cr
         ->fillForm(['presetKey' => 'service-business', 'siteName' => 'Hartley Bookings'])
         ->call('createPages')
         ->assertSet('created', false)
-        ->assertNotified(__('capell-admin::setup.create_failed', ['reason' => __('capell-admin::setup.create_failed_unknown')]))
         ->assertDontSee('secret table detail');
 
     Exceptions::assertReported(RuntimeException::class);
+    expect(expectPresent(FilamentNotificationSnapshots::pull()->last())->getTitle())
+        ->toContain((string) __('capell-admin::setup.create_failed', ['reason' => '']))
+        ->not->toContain('secret table detail');
+});
+
+it('gives the person a text to ask for help with when creation breaks, and takes it away once it works', function (): void {
+    Exceptions::fake();
+    $this->actingAsAdmin();
+    guidedSetupSite();
+    $breaks = true;
+    Site::updating(function () use (&$breaks): void {
+        throw_if($breaks, RuntimeException::class, "SQLSTATE[HY000]: General error: 1 no such table: hartley_sites in /home/petra/hartley/database.sqlite (Connection: sqlite, SQL: update sites set name = 'Hartley Bookings')");
+    });
+
+    $page = Livewire::test(GuidedSetup::class)
+        ->assertDontSeeHtml('data-setup-help')
+        ->fillForm(['presetKey' => 'service-business', 'siteName' => 'Hartley Bookings'])
+        ->call('createPages')
+        ->assertSeeHtml('data-setup-help')
+        ->assertSee(__('capell-core::install_help.heading'))
+        ->assertSeeHtml(InstallHelp::formUrl());
+
+    expect((string) $page->get('helpText'))->toContain('SQLSTATE[HY000]')->toContain('no such table')
+        ->toContain(InstallHelp::SETUP_CREATE_PAGES)
+        ->not->toContain('artley')->not->toContain('petra');
+
+    $breaks = false;
+    $page->call('createPages')
+        ->assertSet('created', true)
+        ->assertDontSeeHtml('data-setup-help');
+});
+
+it('offers no help for an answer that already says where to go', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+
+    $first = Livewire::test(GuidedSetup::class)->fillForm(['presetKey' => 'service-business', 'siteName' => 'Hartley Bookings']);
+    $second = Livewire::test(GuidedSetup::class)->fillForm(['presetKey' => 'service-business', 'siteName' => 'Hartley Bookings']);
+    $first->call('createPages')->assertSet('created', true);
+
+    $second->call('createPages')->assertSet('created', false)->assertSet('helpText', null);
 });
 
 it("does not take the installer's public home page as a sign the site has gone live", function (): void {
@@ -634,6 +789,38 @@ function createGuidedSetupPages(): void
     CarbonImmutable::setTestNow(CarbonImmutable::now()->addMinute());
 }
 
+it('tells somebody who left setup before its Publish, at their next sign-in, that the site waits, until it is published', function (?string $headingTo): void {
+    $signIn = function () use ($headingTo): void {
+        Auth::guard('web')->logout();
+        app()->forgetScopedInstances();
+        session()->flush();
+
+        if ($headingTo !== null) {
+            session()->put('url.intended', $headingTo);
+        }
+
+        Livewire::test(Login::class)->fillForm(['email' => 'owner@example.test', 'password' => 'a-long-password'])->call('authenticate')->assertHasNoFormErrors();
+        expect(Auth::guard('web')->check())->toBeTrue();
+    };
+    Filament::setCurrentPanel(FilamentPanels::get('admin'));
+    $this->actingAsAdmin();
+    $this->authenticatedUser()->forceFill(['email' => 'owner@example.test', 'password' => Hash::make('a-long-password')])->save();
+    guidedSetupSite();
+    createGuidedSetupPages();
+
+    $signIn();
+
+    Notification::assertNotified(__('capell-admin::setup.awaiting_publication'));
+    Livewire::test(GuidedSetup::class)->call('publishSite')->assertSet('sitePublished', true);
+
+    $signIn();
+
+    Notification::assertNotNotified(__('capell-admin::setup.awaiting_publication'));
+})->with([
+    'the sign-in leads to the home page editor' => [null],
+    'the sign-in leads to a page they asked for' => ['http://localhost/admin/media'],
+]);
+
 it('does not trap anyone on setup when the chosen page set is removed after the pages are created', function (): void {
     $this->actingAsAdmin();
     $site = guidedSetupSite();
@@ -675,6 +862,22 @@ it('stops offering Publish once the person has touched everything setup created'
 
     Livewire::test(CapellDashboard::class)->assertNoRedirect()->assertNotNotified(__('capell-admin::setup.awaiting_publication'));
     $this->get(GuidedSetup::getUrl())->assertForbidden();
+});
+
+it('says that setup is finished, not that a role is too small, once the site is set up', function (): void {
+    $this->actingAsAdmin();
+    $site = guidedSetupSite();
+    PageSavedAction::run($site->pages()->homePage()->firstOrFail()->fresh());
+    $site->pages()->homePage()->firstOrFail()->translations()->firstOrFail()->update(['title' => 'Our own words']);
+
+    $this->get(GuidedSetup::getUrl())
+        ->assertForbidden()
+        ->assertSee(__('capell-admin::problem.setup_done_message'))
+        ->assertDontSee('Your role');
+
+    // Somebody who may not set a site up still reads that it is their role.
+    $this->actingAsUser();
+    $this->get(GuidedSetup::getUrl())->assertForbidden()->assertDontSee(__('capell-admin::problem.setup_done_message'));
 });
 
 it('settles a site whose setup predates the stored spec, says so once, and never offers Publish', function (): void {
@@ -1063,6 +1266,20 @@ it('refuses a main colour that is hard to read on the page', function (string $c
         : $page->assertHasNoFormErrors();
 })->with(['pale yellow' => ['#fff3a0', true], 'dark teal' => ['#0f766e', false]]);
 
+it('says when the main colour also changes another site with the same theme', function (): void {
+    $this->actingAsAdmin();
+    $site = guidedSetupSite();
+    $shared = __('capell-admin::setup.colour_shared');
+    $theme = Theme::factory()->create();
+    $site->update(['theme_id' => $theme->getKey()]);
+
+    Livewire::test(GuidedSetup::class)->assertDontSee($shared);
+
+    Site::factory()->create(['theme_id' => $theme->getKey()]);
+
+    Livewire::test(GuidedSetup::class)->assertSee($shared);
+});
+
 it('names the fonts and logo in the summary, and says when the theme decides', function (): void {
     $this->actingAsAdmin();
     guidedSetupSite();
@@ -1139,4 +1356,65 @@ it('takes one email address or phone number for visitors, and repeats it before 
     $page->call('createPages')->assertHasNoFormErrors()->call('publishSite')->assertSet('sitePublished', true);
 
     expect((string) $site->pages()->homePage()->firstOrFail()->translations()->firstOrFail()->content)->toContain('Call us on <a href="tel:02079460018">020 7946 0018</a>');
+});
+
+it('lets the name of each setup step wrap, so none is cut off', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+
+    Livewire::test(GuidedSetup::class)->assertSeeHtml('capell-guided-setup-wizard');
+
+    expect((string) file_get_contents(dirname(__DIR__, 4) . '/resources/css/capell-admin.css'))
+        ->toContain('.capell-guided-setup-wizard .fi-sc-wizard-header-step-text');
+});
+
+it('asks before leaving with what was typed, and not once the pages are created', function (): void {
+    $this->actingAsAdmin();
+    guidedSetupSite();
+
+    $hash = static fn (mixed $data): string => md5((string) str((string) json_encode($data, JSON_UNESCAPED_UNICODE))->replace('\\', ''));
+
+    // The page carries the script that asks; its component holds what counts as saved.
+    $this->get(GuidedSetup::getUrl())->assertOk()->assertSee('setUpFilamentUnsavedDataChangesAlert', false);
+
+    $screen = Livewire::test(GuidedSetup::class);
+    expect($screen->get('savedDataHash'))->toBe($hash($screen->get('data')));
+
+    $screen->fillForm(['presetKey' => 'service-business', 'siteName' => 'Hartley Bookings', 'pageSlugs' => ['contact']]);
+    expect($screen->get('savedDataHash'))->not->toBe($hash($screen->get('data')));
+
+    $screen->call('createPages')->assertSet('created', true);
+    expect($screen->get('savedDataHash'))->toBe($hash($screen->get('data')));
+});
+
+it('skips at once when nothing was typed', function (): void {
+    $this->actingAsAdmin();
+    $site = guidedSetupSite();
+
+    Livewire::test(GuidedSetup::class)
+        ->mountAction('skip')
+        ->assertActionNotMounted();
+
+    expect(data_get($site->refresh()->meta, 'guided_setup.skipped_at'))->not->toBeNull();
+});
+
+it('asks before skipping throws away typed answers', function (): void {
+    $this->actingAsAdmin();
+    $site = guidedSetupSite();
+
+    $page = Livewire::test(GuidedSetup::class)
+        ->set('data.tagline', 'Fresh bread every morning')
+        ->mountAction('skip')
+        ->assertActionMounted('skip');
+
+    expect($page->instance()->getMountedAction()?->getModalHeading())->toBe(__('capell-admin::setup.skip_confirm_heading'));
+
+    expect(data_get($site->refresh()->meta, 'guided_setup.skipped_at'))->toBeNull();
+
+    $saved = $page->get('savedDataHash');
+    $page->callMountedAction();
+
+    // What was typed is let go, so the browser does not ask a second time while leaving.
+    expect(data_get($site->refresh()->meta, 'guided_setup.skipped_at'))->not->toBeNull()
+        ->and($page->get('savedDataHash'))->not->toBe($saved);
 });

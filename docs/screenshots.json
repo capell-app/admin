@@ -129,11 +129,11 @@
             "target": "PageResource",
             "scenario": "admin-index",
             "url": "/pages",
-            "waitFor": "tr:has-text('Scheduled page without an active URL'):has-text('Scheduled'):has-text('No active URL')",
+            "waitFor": "tr:has-text('Scheduled page without an active URL'):has-text('Scheduled'):has-text('Address switched off')",
             "interactions": [
                 {
                     "type": "scrollIntoView",
-                    "selector": "tr:has-text('Scheduled page without an active URL'):has-text('Scheduled'):has-text('No active URL')"
+                    "selector": "tr:has-text('Scheduled page without an active URL'):has-text('Scheduled'):has-text('Address switched off')"
                 }
             ],
             "docsPage": "packages/admin/docs/overview.md",
@@ -190,6 +190,8 @@
             "required": true,
             "notes": "Uses the deterministic record-state-image.svg seed at the real Media resource URL to show an asset with zero tracked usage.",
             "covers": [
+                "packages/admin/src/Filament/Resources/Media/Actions/DeleteMediaTableAction.php",
+                "packages/admin/src/Filament/Resources/Media/Pages/EditMedia.php",
                 "packages/admin/src/Filament/Resources/Media/Actions/RepairMediaHealthBulkAction.php",
                 "packages/admin/src/Filament/Resources/Media/Actions/SetMediaDetailsBulkAction.php"
             ]
@@ -208,6 +210,30 @@
             "output": "packages/admin/docs/images/screenshots/admin-media-edit-focal-point.png",
             "required": false,
             "notes": "Optional crop-tab capture at the real Media edit URL, backed by deterministic local zero-tracked-usage seed data."
+        },
+        {
+            "id": "admin-media-edit-video",
+            "title": "Video editor in the media library.",
+            "package": "admin",
+            "surface": "admin",
+            "targetType": "admin-surface",
+            "target": "MediaResource/EditMedia",
+            "scenario": "admin-index",
+            "url": "/screenshot-fixtures/record-states/video-editor",
+            "waitFor": "textarea[id$='.meta.transcript']",
+            "interactions": [
+                {
+                    "type": "scrollIntoView",
+                    "selector": "textarea[id$='.meta.transcript']"
+                }
+            ],
+            "covers": [
+                "packages/admin/src/Filament/Resources/Media/Schemas/VideoWordsSchema.php"
+            ],
+            "docsPage": "packages/admin/docs/overview.md",
+            "output": "packages/admin/docs/images/screenshots/admin-media-edit-video.png",
+            "required": false,
+            "notes": "Optional capture of a video's captions, transcript and chapters at the real Media edit URL, backed by a local linked-video record."
         },
         {
             "id": "admin-media-edit-localized-metadata",

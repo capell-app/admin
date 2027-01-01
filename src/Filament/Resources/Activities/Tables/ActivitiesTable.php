@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\Admin\Filament\Resources\Activities\Tables;
 
 use Capell\Admin\Actions\Activity\BuildActivityChangeSetAction;
+use Capell\Admin\Actions\Activity\BuildActivityRevertWarningAction;
 use Capell\Admin\Actions\Activity\DeleteActivityLogAction;
 use Capell\Admin\Actions\Activity\RevertActivityAction;
 use Capell\Admin\Data\Activity\ActivityChangedFieldData;
@@ -17,6 +18,7 @@ use Capell\Admin\Support\Activity\ActivityPageAccess;
 use Capell\Admin\Support\Activity\DefaultActivityDecorator;
 use Capell\Admin\Support\Activity\Readable\ReadableChanges;
 use Capell\Admin\Support\Permissions\CapellAbility;
+use Capell\Core\Support\Content\RecordTypeName;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
@@ -31,7 +33,6 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\HtmlString;
-use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Activity;
 
 final class ActivitiesTable
@@ -40,12 +41,8 @@ final class ActivitiesTable
 
     public const string SOURCE_SYSTEM = 'system';
 
-    /**
-     * One record's list, such as the page editor's History drawer, leaves out what only the
-     * whole Activity screen needs: the subject column, the subject, person and event filters,
-     * deleting entries, and reverting, which there would bypass the open editor's reload.
-     */
-    public static function configure(Table $table, bool $forOneRecord = false): Table
+    /** The whole Activity screen. One record's activity is a timeline: ActivityHistoryRelationManager. */
+    public static function configure(Table $table): Table
     {
         return ListKit::collapsibleFilters($table)
             ->columns([
@@ -54,7 +51,6 @@ final class ActivitiesTable
                     ->formatStateUsing(fn (Activity $record): string => self::changeSet($record)->summary)
                     ->searchable(),
                 TextColumn::make('subject_type')
-                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.subject'))
                     ->formatStateUsing(fn (Activity $record): string => self::resourceLabel($record))
                     ->url(fn (Activity $record): ?string => self::changeSet($record)->resource?->url)
@@ -92,14 +88,12 @@ final class ActivitiesTable
                         default => $query,
                     }),
                 SelectFilter::make('person')
-                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.person'))
                     ->options(fn (): array => self::personOptions())
                     ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
                         ? $query->where($query->qualifyColumn('causer_id'), $data['value'])
                         : $query),
                 SelectFilter::make('area')
-                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.area'))
                     ->options(fn (): array => self::areaOptions())
                     ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
@@ -110,7 +104,6 @@ final class ActivitiesTable
                     ->toggle()
                     ->query(fn (Builder $query): Builder => self::whereToday($query)),
                 SelectFilter::make('event')
-                    ->hidden($forOneRecord)
                     ->label(__('capell-admin::activity.event'))
                     ->options(fn (): array => SiteAccess::current()->query(Activity::class)
                         ->whereNotNull('event')
@@ -120,8 +113,8 @@ final class ActivitiesTable
                         ->all()),
             ])
             ->recordActions([
-                self::viewDetailsAction($forOneRecord),
-                self::deleteActivityAction()->hidden($forOneRecord),
+                self::viewDetailsAction(),
+                self::deleteActivityAction(),
             ])
             ->defaultSort('created_at', 'desc')
             ->emptyStateHeading(__('capell-admin::activity.no_activities'));
@@ -171,7 +164,7 @@ final class ActivitiesTable
         return $query->whereNotNull($query->qualifyColumn('causer_id'));
     }
 
-    public static function viewDetailsAction(bool $forOneRecord = false): Action
+    public static function viewDetailsAction(): Action
     {
         /** @var view-string $activityDetailsView */
         $activityDetailsView = 'capell-admin::activity.details';
@@ -194,7 +187,7 @@ final class ActivitiesTable
                     'readable' => resolve(ReadableChanges::class)->from($changeSet->fields, self::subjectClass($record)),
                 ])->render());
             })
-            ->modalFooterActions(fn (Activity $record): array => $forOneRecord ? [] : self::modalFooterActions($record));
+            ->modalFooterActions(fn (Activity $record): array => self::modalFooterActions($record));
     }
 
     public static function deleteActivityAction(): Action
@@ -239,7 +232,7 @@ final class ActivitiesTable
 
         foreach ($types as $type) {
             $class = Relation::getMorphedModel((string) $type) ?? (string) $type;
-            $options[(string) $type] = Str::headline(class_basename($class));
+            $options[(string) $type] = RecordTypeName::one($class);
         }
 
         return $options;
@@ -268,7 +261,10 @@ final class ActivitiesTable
                 ->color('danger')
                 ->requiresConfirmation()
                 ->modalHeading(__('capell-admin::activity.revert_heading'))
-                ->modalDescription(__('capell-admin::activity.revert_description'))
+                ->modalDescription(fn (): string => implode(' ', array_filter([
+                    BuildActivityRevertWarningAction::run($record),
+                    (string) __('capell-admin::activity.revert_description'),
+                ])))
                 ->schema([
                     CheckboxList::make('selectedPaths')
                         ->label(__('capell-admin::activity.revert_fields'))

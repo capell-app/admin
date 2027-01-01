@@ -10,6 +10,7 @@ use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Filament\Forms\Components\Field;
 use Filament\Schemas\Components\Section;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
 
@@ -75,6 +76,7 @@ it('keeps rarely changed settings in a collapsed Advanced section at the end of 
         'show_configurator_path_hints',
         'enable_import_export',
         'show_resource_statistics',
+        'show_list_charts',
         'show_page_list_urls',
         'enable_header_navigation_tree',
     ]);
@@ -92,14 +94,14 @@ dataset('deleted admin settings', [
 ]);
 
 it('no longer offers an admin setting with only one sensible value', function (string $setting): void {
-    expect(property_exists(AdminSettings::class, $setting))->toBeFalse();
+    expect(AdminSettings::instance()->toArray())->not->toHaveKey($setting);
 
     Livewire::test(SettingsPage::class)
         ->assertFormFieldDoesNotExist('admin.' . $setting);
 
-    $rules = new ReflectionClassConstant(UpdateAgentSettingsAction::class, 'RULES')->getValue();
-
-    expect($rules['admin'] ?? [])->not->toHaveKey($setting);
+    // An agent that sends it is refused, as for any other name that is not a setting.
+    expect(fn (): array => (new UpdateAgentSettingsAction)->handle('admin', [$setting => true]))
+        ->toThrow(ValidationException::class, __('capell-admin::agent.settings_keys_invalid'));
 })->with('deleted admin settings');
 
 it('removes the stored values of deleted settings when upgrading', function (): void {

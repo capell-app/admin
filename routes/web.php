@@ -13,6 +13,7 @@ use Capell\Admin\Http\Controllers\PageTreeController;
 use Capell\Admin\Http\Controllers\Themes\ThemePreviewController;
 use Capell\Admin\Http\Controllers\UpdateAuthenticatedAdminLanguageController;
 use Capell\Admin\Http\Middleware\EnforceLockdownAdminAccess;
+use Capell\Admin\Http\Middleware\RequireSamePersonAsPage;
 use Capell\Admin\Http\Middleware\SetSitePermissionScope;
 use Capell\Admin\Support\AdminRouteProvenance;
 use Filament\Http\Middleware\Authenticate;
@@ -39,9 +40,10 @@ AdminRouteProvenance::entrypoint(static function (): void {
         ->middleware(['web', Authenticate::class, EnforceLockdownAdminAccess::class, 'signed'])
         ->name('capell.admin.export-download');
 
-    // Internal admin API routes - CSRF-protected, with site-scoped policy authorization.
+    // Internal admin API routes - CSRF-protected, with site-scoped policy authorization. Somebody signed out goes to the
+    // panel's own sign-in: a Capell application need not have a route named login.
     Route::prefix('api')
-        ->middleware(['web', 'auth', EnforceLockdownAdminAccess::class, SetSitePermissionScope::class])
+        ->middleware(['web', Authenticate::class, EnforceLockdownAdminAccess::class, SetSitePermissionScope::class])
         ->name('capell-admin.api.')
         ->group(function (): void {
             Route::get('page-tree', [PageTreeController::class, 'children'])
@@ -54,18 +56,20 @@ AdminRouteProvenance::entrypoint(static function (): void {
                 ->name('frontend-resource-debug-overlay-script');
 
             Route::post('pages/{page}/content-lock/heartbeat', [PageContentLockController::class, 'heartbeat'])
+                ->middleware(RequireSamePersonAsPage::class)
                 ->name('pages.content-lock.heartbeat');
 
             Route::post('pages/{page}/content-lock/release', [PageContentLockController::class, 'release'])
+                ->middleware(RequireSamePersonAsPage::class)
                 ->name('pages.content-lock.release');
         });
 
     Route::post('profile/language', UpdateAuthenticatedAdminLanguageController::class)
-        ->middleware(['web', 'auth', EnforceLockdownAdminAccess::class])
+        ->middleware(['web', Authenticate::class, EnforceLockdownAdminAccess::class])
         ->name('capell-admin.profile.language.update');
 
     Route::get('avatar/{initials}.svg', AdminAvatarController::class)
-        ->middleware(['web', 'auth', EnforceLockdownAdminAccess::class])
+        ->middleware(['web', Authenticate::class, EnforceLockdownAdminAccess::class])
         ->where('initials', '[^/]+')
         ->name('capell-admin.avatar');
 

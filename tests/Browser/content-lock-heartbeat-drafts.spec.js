@@ -9,6 +9,21 @@ const source = await readFile(
     'utf8',
 )
 
+// What the component imports from the folder beside its own, by the address the browser asks for.
+const imported = Object.fromEntries(
+    await Promise.all(
+        [...source.matchAll(/from '\.\.(\/filament\/[\w-]+\.js)'/g)].map(
+            async ([, path]) => [
+                path,
+                await readFile(
+                    new URL(`../../resources/js${path}`, import.meta.url),
+                    'utf8',
+                ),
+            ],
+        ),
+    ),
+)
+
 // localhost is a secure context, which the component needs for Web Locks and
 // crypto.randomUUID(). Every request to it is answered by page.route below.
 const origin = 'http://localhost:4173'
@@ -75,6 +90,14 @@ async function open(page, heartbeatAnswer) {
                 status: 200,
                 contentType: 'text/javascript',
                 body: source,
+            })
+        }
+
+        if (imported[url.pathname] !== undefined) {
+            return route.fulfill({
+                status: 200,
+                contentType: 'text/javascript',
+                body: imported[url.pathname],
             })
         }
 

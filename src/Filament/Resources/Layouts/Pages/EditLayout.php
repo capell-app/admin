@@ -8,6 +8,7 @@ use Capell\Admin\Actions\Layouts\BuildLayoutImpactPreviewAction;
 use Capell\Admin\Actions\ReplicateLayoutAction;
 use Capell\Admin\Enums\ListenerEnum;
 use Capell\Admin\Enums\ResourceEnum;
+use Capell\Admin\Filament\Actions\ActivityAction;
 use Capell\Admin\Filament\Actions\CreateAction;
 use Capell\Admin\Filament\Actions\DeleteAction;
 use Capell\Admin\Filament\Actions\ForceDeleteAction;
@@ -123,6 +124,12 @@ class EditLayout extends EditRecord implements ValidatesDelete
         $this->impactPlanSurfaces = $preview->surfaceKeys();
     }
 
+    /** The newer version of the layout is in the form now, so what it changes is looked at again. */
+    protected function afterNewerSaveTakenIn(): void
+    {
+        $this->rememberImpactPlan();
+    }
+
     #[Override]
     protected function getActions(): array
     {
@@ -151,6 +158,7 @@ class EditLayout extends EditRecord implements ValidatesDelete
                 ReplicateAction::make()
                     ->replicaModelAction(ReplicateLayoutAction::class)
                     ->hidden($this->record->trashed()),
+                ActivityAction::make(),
             ]),
         ];
     }

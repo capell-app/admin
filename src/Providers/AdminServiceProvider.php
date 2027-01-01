@@ -9,6 +9,8 @@ use Capell\Admin\Actions\Media\StoreAdminUploadedFilesAction;
 use Capell\Admin\Actions\Media\ValidateAdminUploadStateAction;
 use Capell\Admin\Actions\Notifications\ResolveDefaultPackageOperationRecipientsAction;
 use Capell\Admin\Actions\Pages\TellPageDraftScheduleStoppedAction;
+use Capell\Admin\Actions\SlowPages\ResolveSlowPageRecipientsAction;
+use Capell\Admin\Actions\SlowPages\SendSlowPagesEmailAction;
 use Capell\Admin\Actions\Users\ListAdminTranslationLocalesAction;
 use Capell\Admin\Console\Commands\CacheConfiguratorsCommand;
 use Capell\Admin\Console\Commands\CacheWidgetsCommand;
@@ -74,6 +76,8 @@ use Capell\Admin\Enums\DashboardEnum;
 use Capell\Admin\Enums\DashboardRegionEnum;
 use Capell\Admin\Enums\DashboardWidgetSectionEnum;
 use Capell\Admin\Enums\FilamentWidgetEnum;
+use Capell\Admin\Enums\NotificationChannelEnum;
+use Capell\Admin\Enums\NotificationFrequencyEnum;
 use Capell\Admin\Enums\PageEnum;
 use Capell\Admin\Enums\ReportHomeEnum;
 use Capell\Admin\Enums\ResourceEnum;
@@ -94,6 +98,8 @@ use Capell\Admin\Filament\Livewire\SuggestedRedirectsTable;
 use Capell\Admin\Filament\Pages\CapellDashboard;
 use Capell\Admin\Filament\Pages\Extensions\Tables\ExtensionsTable;
 use Capell\Admin\Filament\Pages\ExtensionsPage;
+use Capell\Admin\Filament\Pages\MyNotificationsPage;
+use Capell\Admin\Filament\Pages\NotificationSettingsPage;
 use Capell\Admin\Filament\Pages\ReportProblemPage;
 use Capell\Admin\Filament\Pages\Reports\AccessibilityReadinessReport;
 use Capell\Admin\Filament\Pages\Reports\DemoInstallHealthReport;
@@ -128,6 +134,7 @@ use Capell\Admin\Filament\Widgets\Dashboard\DashboardTopPagesTable;
 use Capell\Admin\Filament\Widgets\Dashboard\DashboardTrafficChart;
 use Capell\Admin\Filament\Widgets\Dashboard\FirstRunChecklistFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\HostLoadAttentionFilamentWidget;
+use Capell\Admin\Filament\Widgets\Dashboard\HowItWentFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\ListPagesFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\NeedsAttentionFilamentWidget;
 use Capell\Admin\Filament\Widgets\Dashboard\RecentActivityFilamentWidget;
@@ -156,6 +163,7 @@ use Capell\Admin\Listeners\AdminUploadGrantTransactionListener;
 use Capell\Admin\Listeners\GrantPanelAccessToInstallUser;
 use Capell\Admin\Listeners\KeepAccountLinksOnKnownAddresses;
 use Capell\Admin\Listeners\OpenHomepageEditorOnSignIn;
+use Capell\Admin\Listeners\RecordNotificationChannelResult;
 use Capell\Admin\Listeners\RememberPageUrlRewriteForPrompt;
 use Capell\Admin\Listeners\RevokePendingInvitation;
 use Capell\Admin\Listeners\SendPasswordChangedNotification;
@@ -237,13 +245,17 @@ use Capell\Admin\Support\Diagnostics\Checks\EarlierUserNameCheck;
 use Capell\Admin\Support\Diagnostics\Checks\HostAccountPolicyCheck;
 use Capell\Admin\Support\Diagnostics\Checks\PeopleCanWorkCheck;
 use Capell\Admin\Support\Diagnostics\Checks\StoredPeopleCheck;
+use Capell\Admin\Support\Diagnostics\CopiedPageTextSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\ExtensionHealthSiteHealthWidget;
 use Capell\Admin\Support\Diagnostics\HostLoadSiteHealthReportExtender;
+use Capell\Admin\Support\Diagnostics\NotificationsSiteHealthReportExtender;
+use Capell\Admin\Support\Diagnostics\PagesOutOfReachSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\PageTreeSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\PeopleSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\RegisteredChecksSiteHealthReportExtender;
 use Capell\Admin\Support\Diagnostics\RegistryInspector;
 use Capell\Admin\Support\Diagnostics\ServerSettingsSiteHealthReportExtender;
+use Capell\Admin\Support\Diagnostics\SlowPagesSiteHealthReportExtender;
 use Capell\Admin\Support\Editor\StoredHtml\TypedText;
 use Capell\Admin\Support\Editor\TinyMceFiles;
 use Capell\Admin\Support\Embedded\CapellScreen;
@@ -275,9 +287,11 @@ use Capell\Admin\Support\Livewire\FilesOfOneSave;
 use Capell\Admin\Support\Livewire\LivewireSiteScope;
 use Capell\Admin\Support\Livewire\ReplaceResourcePageView;
 use Capell\Admin\Support\Livewire\SayPagesAreBusy;
+use Capell\Admin\Support\Livewire\SayWhyItFailed;
 use Capell\Admin\Support\Livewire\ShortCircuitingPersistentMiddleware;
 use Capell\Admin\Support\Livewire\ShowUnplacedMessages;
 use Capell\Admin\Support\Livewire\StoppedSave;
+use Capell\Admin\Support\Livewire\WaitBeforeChanging;
 use Capell\Admin\Support\Locale\SiteOwnLocale;
 use Capell\Admin\Support\Makers\AdminBladeComponentMaker;
 use Capell\Admin\Support\Makers\AdminConfiguratorMaker;
@@ -287,14 +301,19 @@ use Capell\Admin\Support\Media\AdminUploadDeletion;
 use Capell\Admin\Support\Media\AdminUploadGrantRepository;
 use Capell\Admin\Support\Media\LegacyAwareAdminMediaFieldFactory;
 use Capell\Admin\Support\Media\MediaDuplicateIndex;
+use Capell\Admin\Support\Media\MediaUseFinder;
 use Capell\Admin\Support\Navigation\AdminNavigationBadgeCountCache;
 use Capell\Admin\Support\Navigation\AdminNavigationOrganiser;
 use Capell\Admin\Support\Navigation\NavigationGroupResolver;
 use Capell\Admin\Support\Notifications\AdminNotificationGroupRegistry;
+use Capell\Admin\Support\Notifications\Channels\SlackChannel;
 use Capell\Admin\Support\Notifications\NotificationBell;
+use Capell\Admin\Support\Notifications\NotificationChannelRegistry;
+use Capell\Admin\Support\Notifications\SelectionOutcome;
+use Capell\Admin\Support\Notifications\SlackConnection;
 use Capell\Admin\Support\PageDrafts\PageFormDraftPart;
 use Capell\Admin\Support\Pages\DefaultPageTableStatusResolver;
-use Capell\Admin\Support\Pages\NarrowScreen;
+use Capell\Admin\Support\Pages\PageAddressReasons;
 use Capell\Admin\Support\Pages\PageOpeningPreference;
 use Capell\Admin\Support\Pages\PageUrlRewritePromptState;
 use Capell\Admin\Support\Pages\ResourcePageViewRegistry;
@@ -313,6 +332,7 @@ use Capell\Admin\Support\Schemas\AdminSchemaExtensionPipeline;
 use Capell\Admin\Support\Security\ScopedPeekPreviewTokens;
 use Capell\Admin\Support\Security\ShieldPanelUserDefault;
 use Capell\Admin\Support\Shield\RolePermissionCeiling;
+use Capell\Admin\Support\SlowPages\AdminScreenRequestSubject;
 use Capell\Admin\Support\Subscribers\ActAsOwnerEventSubscriber;
 use Capell\Admin\Support\Subscribers\AdminConfiguratorsSubscriber;
 use Capell\Admin\Support\Themes\ThemeLibraryRuntime;
@@ -320,6 +340,7 @@ use Capell\Admin\Support\Transfers\TransferOrigins;
 use Capell\Admin\Support\Upgrade\GiveSiteToRolesStoredWithoutOneStep;
 use Capell\Admin\Support\Upgrade\InvalidateCachedLivewireSnapshotsStep;
 use Capell\Admin\Support\Upgrade\RefreshAdminPanelUpgradeTask;
+use Capell\Admin\Support\Upgrade\RepairCopiedPageTextStep;
 use Capell\Admin\Support\Upgrade\RequireRecordedRouteCacheStep;
 use Capell\Admin\Support\UserMenu\UserMenuItemRegistry;
 use Capell\Admin\Support\UserMenu\UserMenuItemResolver;
@@ -334,6 +355,7 @@ use Capell\Core\Contracts\AdminExtensionFiles;
 use Capell\Core\Contracts\AdminPanelUrlResolver;
 use Capell\Core\Contracts\AdminPermissionSynchronizer as AdminPermissionSynchronizerContract;
 use Capell\Core\Contracts\AdminResourceResolver as AdminResourceResolverContract;
+use Capell\Core\Contracts\Diagnostics\NamesRequestSubject;
 use Capell\Core\Contracts\DoctorCheck;
 use Capell\Core\Contracts\Extensions\PreparesExtensionContributionReceipts;
 use Capell\Core\Contracts\FrontendRouteReservationContributor;
@@ -393,10 +415,13 @@ use Filament\Forms\Components\SpatieMediaLibraryFileUpload;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Component;
+use Filament\Schemas\Components\Wizard;
 use Filament\Schemas\Schema;
 use Filament\Support\Assets\AlpineComponent;
 use Filament\Support\Assets\Css;
 use Filament\Support\Assets\Js;
+use Filament\Support\Components\Component as SupportComponent;
+use Filament\Support\Components\ComponentManager;
 use Filament\Support\Facades\FilamentAsset;
 use Filament\Support\Icons\Heroicon;
 use Filament\Support\Livewire\Partials\DataStoreOverride;
@@ -421,7 +446,9 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Http\Request;
+use Illuminate\Notifications\Events\NotificationFailed;
 use Illuminate\Notifications\Events\NotificationSending;
+use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Routing\Router;
@@ -475,6 +502,9 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
      */
     public const int MIN_LIVEWIRE_NESTING_DEPTH = 32;
 
+    /** How many parts of a page Livewire takes in one request since it raised its own default from 20. */
+    public const int LIVEWIRE_MAX_COMPONENTS = 200;
+
     public static string $name = 'capell-admin';
 
     public static string $packageName = 'capell-app/admin';
@@ -483,6 +513,15 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
     public static function hostNestingDepth(mixed $configured): ?int
     {
         return is_numeric($configured) ? (int) $configured : null;
+    }
+
+    /**
+     * A published config/livewire.php keeps the 20 that Livewire once set itself, and a dashboard with more parts than
+     * that shows an error instead of loading. A number a host chose for itself stays.
+     */
+    public static function maxComponents(mixed $configured): mixed
+    {
+        return is_numeric($configured) && (int) $configured === 20 ? self::LIVEWIRE_MAX_COMPONENTS : $configured;
     }
 
     /** The limit for a component update: admin components get at least the minimum, others keep the host's. */
@@ -606,6 +645,8 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         $this->registerLivewireSiteScope();
 
         $this->app->scoped(PaletteRequestState::class);
+        $this->app->scoped(MediaUseFinder::class);
+        $this->app->scoped(PageAddressReasons::class);
         $this->app->scoped(LivewireSiteScope::class);
         $this->app->scoped(ListAdminTranslationLocalesAction::class);
         $this->app->scoped(ImpersonationCeiling::class);
@@ -646,7 +687,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         ProvenanceRouteCollection::install($this->app->make(Router::class));
 
         // Stored public HTML carries Livewire snapshots without their rendering route, which updates reject.
-        $this->app->tag([RequireRecordedRouteCacheStep::class, InvalidateCachedLivewireSnapshotsStep::class, GiveSiteToRolesStoredWithoutOneStep::class], 'capell.upgrade-steps');
+        $this->app->tag([RequireRecordedRouteCacheStep::class, InvalidateCachedLivewireSnapshotsStep::class, GiveSiteToRolesStoredWithoutOneStep::class, RepairCopiedPageTextStep::class], 'capell.upgrade-steps');
         $this->app->tag([RefreshAdminPanelUpgradeTask::class], 'capell.upgrade-tasks');
         // Each export and import remembers the panel it was started in, which later serves its download.
         $events->listen('eloquent.created: *', static function (string $event, array $payload): void {
@@ -712,6 +753,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         // their identity must remain the one shared by the manager, facade, and container.
         $this->app->singleton(ExtensionPageRegistry::class);
         $this->app->singleton(AdminNotificationGroupRegistry::class);
+        $this->app->singleton(NotificationChannelRegistry::class);
         $this->app->singleton(WidgetDiscovery::class);
         $this->app->singleton(ActivityResourceLinkRegistry::class);
         $this->app->singleton(AdminZoneRegistry::class);
@@ -781,7 +823,8 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
 
         $this->app->tag([AdminDashboardSettingsContributor::class], DashboardSettingsContributor::TAG);
         $this->app->tag([ExtensionHealthSiteHealthWidget::class], SiteHealthWidget::TAG);
-        $this->app->tag([RegisteredChecksSiteHealthReportExtender::class, HostLoadSiteHealthReportExtender::class, ServerSettingsSiteHealthReportExtender::class, PageTreeSiteHealthReportExtender::class, PeopleSiteHealthReportExtender::class], SiteHealthReportExtender::TAG);
+        $this->app->tag([RegisteredChecksSiteHealthReportExtender::class, HostLoadSiteHealthReportExtender::class, ServerSettingsSiteHealthReportExtender::class, PageTreeSiteHealthReportExtender::class, PagesOutOfReachSiteHealthReportExtender::class, PeopleSiteHealthReportExtender::class, SlowPagesSiteHealthReportExtender::class, NotificationsSiteHealthReportExtender::class, CopiedPageTextSiteHealthReportExtender::class], SiteHealthReportExtender::TAG);
+        $this->app->tag([AdminScreenRequestSubject::class], NamesRequestSubject::TAG);
 
         $this->app->singletonIf(ContentHealthDataProvider::class, NullContentHealthDataProvider::class);
         $this->app->singletonIf(DashboardAnalyticsDataProvider::class, DefaultDashboardAnalyticsDataProvider::class);
@@ -889,8 +932,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         // limit keeps it, and a numeric string from env() counts.
         $hostDepth = self::hostNestingDepth(config('livewire.payload.max_nesting_depth'));
         config()->set('livewire.payload.max_nesting_depth', $hostDepth);
-
-        NarrowScreen::exemptFromEncryption();
+        config()->set('livewire.payload.max_components', self::maxComponents(config('livewire.payload.max_components')));
 
         // A host route answering on an admin panel's path keeps serving, but shares the panel's URLs, so it is
         // reported. Only uncached boots check: a cached application reports it through the doctor check.
@@ -939,14 +981,18 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         }
 
         on('call', static fn (mixed $component, mixed $method): ?Closure => ContainWidgetRenderFailure::calling($component, $method));
+        on('call', static fn (mixed $component, mixed $method): ?Closure => SayWhyItFailed::calling($component, $method));
         // Text put into an open form is typed text, whether it lands in a text box or in anything above one.
         on('update', TypedText::arriving(...));
         on('flush-state', ContainWidgetRenderFailure::flush(...));
+        on('flush-state', SayWhyItFailed::flush(...));
+        Event::listen(TransactionBeginning::class, WaitBeforeChanging::transactionBegan(...));
+        Event::listen(TransactionBeginning::class, SayWhyItFailed::transactionBegan(...));
         on('exception', static function (mixed $component, Throwable $throwable, callable $stopPropagation): void {
             StoppedSave::note($component, $throwable);
             ShowUnplacedMessages::handle($component, $throwable);
 
-            if (! SayPagesAreBusy::handle($component, $throwable, $stopPropagation)) {
+            if (! SayPagesAreBusy::handle($component, $throwable, $stopPropagation) && ! SayWhyItFailed::handle($component, $throwable, $stopPropagation)) {
                 ContainWidgetRenderFailure::contain($component, $throwable, $stopPropagation);
             }
         });
@@ -965,16 +1011,32 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             ReplaceResourcePageView::apply($component);
         });
 
+        // Every delete, restore and delete for good says what was not done and why, in every list of every package.
+        SelectionOutcome::register(ComponentManager::resolve());
+        SayWhyItFailed::register(ComponentManager::resolve());
+
         // Every Capell table, including those of installed packages and those inside a host's
         // own panel, gets the one-sentence, one-button empty state. Registered here rather than
         // in the panel plugin so it holds wherever the table is built.
-        Table::configureUsing(static function (Table $table): void {
+        // By name, because Table::configureUsing() loads the class in every command and on every public page.
+        ComponentManager::resolve()->configureUsing(Table::class, static function (Table $table): void {
             if (CapellScreen::isCapellObject($table->getLivewire())) {
                 OneActionEmptyState::configure($table);
             }
         });
 
-        BaseFileUpload::configureUsing(
+        // Filament greys out Next during every request and drops a press on it. Leaving a field that saves on its own
+        // starts such a request, so pressing Next straight after typing did nothing. The press now goes through:
+        // Livewire sends it after the save, and Filament moves on one step however often somebody presses.
+        // By name, as for the table above.
+        ComponentManager::resolve()->configureUsing(Wizard::class, static function (Wizard $wizard): void {
+            $wizard->extraAlpineAttributes(static fn (Wizard $component): array => CapellScreen::isCapellObject($component->getLivewire()) ? [
+                'x-on:click.capture' => "\$event.target.closest('.fi-sc-wizard-footer > [aria-disabled]')?.removeAttribute('aria-disabled')",
+            ] : [], merge: true);
+        });
+
+        ComponentManager::resolve()->configureUsing(
+            BaseFileUpload::class,
             static function (BaseFileUpload $upload): void {
                 // Until Capell is installed, every upload field is the application's own.
                 if (! resolve(ApplicationInstallation::class)->isInstalled()) {
@@ -1127,6 +1189,22 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         }
 
         return str_starts_with($class, 'Filament\\') || str_starts_with($class, 'Capell\\Admin\\');
+    }
+
+    /** They come after the application's own providers, whose macro of the same name stays. */
+    private static function addComponentMacros(): void
+    {
+        Action::mixin(new ActionMacros, replace: false);
+        Column::mixin(new ColumnMacros, replace: false);
+        Component::mixin(new ComponentMacro, replace: false);
+        ColorPicker::mixin(new ColorPickerMacro, replace: false);
+        Field::mixin(new FieldMacro, replace: false);
+        Repeater::mixin(new RepeaterMacro, replace: false);
+        Schema::mixin(new SchemaMacro, replace: false);
+        Select::mixin(new SelectMacro, replace: false);
+        Textarea::mixin(new HelperCountTextMacro, replace: false);
+        TextInput::mixin(new TextInputMacro, replace: false);
+        TextInput::mixin(new HelperCountTextMacro, replace: false);
     }
 
     /**
@@ -1348,16 +1426,69 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
     private function registerNotificationGroups(): self
     {
         $this->callAfterResolving(AdminNotificationGroupRegistry::class, static function (AdminNotificationGroupRegistry $registry): void {
-            foreach (AdminNotificationGroupEnum::cases() as $group) {
-                $registry->register(
-                    key: $group,
-                    label: $group->label(),
-                    description: $group->description(),
-                    defaultRecipients: ResolveDefaultPackageOperationRecipientsAction::run(...),
-                    canReceive: static fn (Model $user): bool => resolve(ResolveDefaultPackageOperationRecipientsAction::class)->canReceive($user),
-                );
-            }
+            $registry->register(
+                key: AdminNotificationGroupEnum::PackageOperations,
+                label: AdminNotificationGroupEnum::PackageOperations->label(),
+                description: AdminNotificationGroupEnum::PackageOperations->description(),
+                defaultRecipients: ResolveDefaultPackageOperationRecipientsAction::run(...),
+                canReceive: static fn (Model $user): bool => resolve(ResolveDefaultPackageOperationRecipientsAction::class)->canReceive($user),
+                channels: [NotificationChannelEnum::Capell, NotificationChannelEnum::Mail, NotificationChannelEnum::Slack],
+                defaultChannels: [NotificationChannelEnum::Capell, NotificationChannelEnum::Mail],
+                frequency: NotificationFrequencyEnum::AtOnce,
+            );
+
+            // Those emails name their person and are sent whatever anybody chose. The group is here to say so.
+            $registry->register(
+                key: AdminNotificationGroupEnum::AccountSecurity,
+                label: AdminNotificationGroupEnum::AccountSecurity->label(),
+                description: AdminNotificationGroupEnum::AccountSecurity->description(),
+                defaultRecipients: static fn (): Collection => new Collection,
+                channels: [NotificationChannelEnum::Mail],
+                defaultChannels: [NotificationChannelEnum::Mail],
+                frequency: NotificationFrequencyEnum::AtOnce,
+                mustBeSent: true,
+                namesThePerson: true,
+            );
+
+            // The check asks for Site health and for every site, because the message names pages of all of them. With the
+            // permission named here as well, the settings would offer it for roles whose people never get it.
+            $registry->register(
+                key: AdminNotificationGroupEnum::SlowPages,
+                label: AdminNotificationGroupEnum::SlowPages->label(),
+                description: AdminNotificationGroupEnum::SlowPages->description(),
+                defaultRecipients: ResolveSlowPageRecipientsAction::run(...),
+                canReceive: static fn (Model $user): bool => resolve(ResolveSlowPageRecipientsAction::class)->canReceive($user),
+                channels: [NotificationChannelEnum::Mail],
+                defaultChannels: [NotificationChannelEnum::Mail],
+                frequency: NotificationFrequencyEnum::Weekly,
+            );
         });
+
+        $this->callAfterResolving(NotificationChannelRegistry::class, static function (NotificationChannelRegistry $channels): void {
+            $channels->register(
+                key: NotificationChannelEnum::Capell,
+                via: 'database',
+                label: static fn (): string => (string) __('capell-admin::notification_preferences.channel_capell'),
+                messageMethod: ['toDatabase', 'toArray'],
+                reaches: NotificationBell::worksFor(...),
+            );
+            $channels->register(
+                key: NotificationChannelEnum::Mail,
+                via: 'mail',
+                label: static fn (): string => (string) __('capell-admin::notification_preferences.channel_mail'),
+                messageMethod: 'toMail',
+            );
+            $channels->register(
+                key: NotificationChannelEnum::Slack,
+                via: SlackChannel::class,
+                label: static fn (): string => (string) __('capell-admin::notification_preferences.channel_slack'),
+                messageMethod: 'toSlack',
+                shared: true,
+                isReady: SlackConnection::isReady(...),
+            );
+        });
+
+        Event::listen([NotificationSent::class, NotificationFailed::class], [RecordNotificationChannelResult::class, 'handle']);
 
         $this->app->tag([AdminNotificationPreferencesUserResourceBridge::class], UserResourceBridge::TAG);
 
@@ -1373,6 +1504,12 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         // Whoever may open Site health for every site may use it, so it has no permission of its own either.
         config()->push('filament-shield.pages.exclude', ReportProblemPage::class);
         CapellAdmin::contributeToAdminSurface(AdminSurfaceContributionData::page(ReportProblemPage::class));
+
+        // Everybody decides about their own messages, and only a super admin about those of a role.
+        foreach ([MyNotificationsPage::class, NotificationSettingsPage::class] as $page) {
+            config()->push('filament-shield.pages.exclude', $page);
+            CapellAdmin::contributeToAdminSurface(AdminSurfaceContributionData::page($page));
+        }
 
         return $this->registerAdminSurfaceCases(
             PageEnum::cases(),
@@ -1394,6 +1531,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
     {
         $reports = [
             AccessibilityReadinessReport::class => [
+                'key' => 'core.accessibility_readiness',
                 'label' => 'capell-admin::reports.accessibility_readiness_label',
                 'description' => 'capell-admin::reports.accessibility_readiness_description',
                 'category' => 'capell-admin::reports.category_content',
@@ -1402,6 +1540,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'home' => ReportHomeEnum::Pages,
             ],
             PublishingReadinessReport::class => [
+                'key' => 'core.publishing_readiness',
                 'label' => 'capell-admin::reports.publishing_readiness_label',
                 'description' => 'capell-admin::reports.publishing_readiness_description',
                 'category' => 'capell-admin::reports.category_workflow',
@@ -1410,6 +1549,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'home' => ReportHomeEnum::Pages,
             ],
             DemoInstallHealthReport::class => [
+                'key' => 'core.demo_install_health',
                 'label' => 'capell-admin::reports.demo_install_health_label',
                 'description' => 'capell-admin::reports.demo_install_health_description',
                 'category' => 'capell-admin::reports.category_operations',
@@ -1417,6 +1557,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'capabilityTags' => ['demo', 'install'],
             ],
             PackageReadinessReport::class => [
+                'key' => 'core.package_readiness',
                 'label' => 'capell-admin::reports.package_readiness_label',
                 'description' => 'capell-admin::reports.package_readiness_description',
                 'category' => 'capell-admin::reports.category_operations',
@@ -1424,6 +1565,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 'capabilityTags' => ['packages', 'readiness'],
             ],
             PublicRenderSafetyReport::class => [
+                'key' => 'core.public_render_safety',
                 'label' => 'capell-admin::reports.public_render_safety_label',
                 'description' => 'capell-admin::reports.public_render_safety_description',
                 'category' => 'capell-admin::reports.category_security',
@@ -1434,7 +1576,8 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
 
         return array_map(
             fn (string $pageClass, array $definition): ReportDefinitionData => new ReportDefinitionData(
-                key: $pageClass::REPORT_KEY,
+                // Written out above, because reading it from the page loads the page in every command.
+                key: $definition['key'],
                 label: $definition['label'],
                 description: $definition['description'],
                 package: static::$packageName,
@@ -1578,6 +1721,7 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
                 CapellAccountFilamentWidget::class,
                 CapellInfoFilamentWidget::class,
                 FirstRunChecklistFilamentWidget::class,
+                HowItWentFilamentWidget::class,
                 NeedsAttentionFilamentWidget::class,
                 ListPagesFilamentWidget::class,
                 RecentActivityFilamentWidget::class,
@@ -1617,6 +1761,15 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
         CapellAdmin::registerDashboardPanel(DashboardRegionEnum::Insights, AnalyticsInsightsFilamentWidget::class, DashboardEnum::Main);
         CapellAdmin::registerDashboardPanel(DashboardRegionEnum::Activity, AnalyticsRecentActivityFilamentWidget::class, DashboardEnum::Main);
         CapellAdmin::registerDashboardPanel(DashboardRegionEnum::Activity, RecentActivityFilamentWidget::class, DashboardEnum::Main);
+
+        CapellAdmin::registerUserMenuItem(
+            key: 'my-notifications',
+            label: static fn (): string => (string) __('capell-admin::notification_preferences.title'),
+            icon: Heroicon::OutlinedBell,
+            url: static fn (): string => MyNotificationsPage::getUrl(),
+            visible: static fn (): bool => MyNotificationsPage::canAccess(),
+            sort: 10,
+        );
 
         // Where a person finds the getting-started list again after hiding it.
         CapellAdmin::registerUserMenuItem(
@@ -1926,19 +2079,21 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
 
     private function registerMacros(): self
     {
-        Action::mixin(new ActionMacros);
-        Column::mixin(new ColumnMacros);
-        Component::mixin(new ComponentMacro);
-        ColorPicker::mixin(new ColorPickerMacro);
-        Field::mixin(new FieldMacro);
-        Repeater::mixin(new RepeaterMacro);
-        Schema::mixin(new SchemaMacro);
-        Select::mixin(new SelectMacro);
         Testable::mixin(new TestableMacro);
-        Textarea::mixin(new HelperCountTextMacro);
-        TextInput::mixin(new TextInputMacro);
-        TextInput::mixin(new HelperCountTextMacro);
+        // A query needs no form or table, so this one cannot wait for them.
         Builder::mixin(new BuilderMacros);
+
+        // Hanging these on their classes loads the classes, and most commands and public pages never make a form or table.
+        // The container makes every one of them, so the first is early enough.
+        $registered = false;
+        $this->app->resolving(SupportComponent::class, static function () use (&$registered): void {
+            if ($registered) {
+                return;
+            }
+
+            $registered = true;
+            self::addComponentMacros();
+        });
 
         return $this;
     }
@@ -2063,6 +2218,14 @@ class AdminServiceProvider extends AbstractPackageServiceProvider
             $schedule->command('capell:refresh-report-findings')
                 ->hourly()
                 ->withoutOverlapping()
+                ->onOneServer();
+
+            // A closure, not a command: nobody needs to run it by hand, and it starts no other PHP process.
+            $schedule->call(static function (): void {
+                SendSlowPagesEmailAction::run();
+            })
+                ->name('capell:slow-pages-email')
+                ->weeklyOn(1, '08:00')
                 ->onOneServer();
 
             $schedule->command('capell:purge-soft-deleted-media')

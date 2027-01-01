@@ -11,6 +11,12 @@ return [
     'save_as_draft' => 'Als Entwurf speichern',
     'schedule' => 'Zeitpunkt planen',
     'unpublish' => 'Offline nehmen',
+    'save_to' => 'In :name speichern',
+
+    // Asked by Save while a workspace is open.
+    'save_live_title' => 'Die Seite online ändern?',
+    'save_to_instead' => 'Besucher sehen das sofort. Lieber in :name speichern?',
+    'workspace_not_open' => 'Der Arbeitsbereich ist nicht mehr offen, deshalb wurde nichts gespeichert. Ihre Änderungen stehen noch im Formular.',
 
     // The badge beside the name.
     'standing_live' => 'Online',
@@ -53,7 +59,7 @@ return [
     // What a save, a discard or a date did.
     'saved_live' => 'Gespeichert. Besucher sehen Ihre Änderungen jetzt.',
     'draft_saved' => 'Entwurf gespeichert. Besucher sehen ihn nicht.',
-    'dated_draft_saved' => 'Entwurf gespeichert. Er geht online: :date.',
+    'dated_draft_saved' => 'Gespeichert. Geht online: :date.',
     'unpublish_body' => 'Besucher sehen diese Seite dann nicht mehr.',
     'discard_title' => 'Entwurf verwerfen?',
     'discard_body' => 'Der Entwurf wird für alle gelöscht. Die Seite bleibt online, wie sie ist.',
@@ -62,10 +68,18 @@ return [
     'draft_not_shown' => 'Dieses Formular kann den Entwurf dieser Seite nicht anzeigen, deshalb wurde nichts gespeichert. Verwerfen Sie zuerst den Entwurf.',
 
     // Unsaved work.
-    'unsaved' => 'Sie haben nicht gespeicherte Änderungen von :time',
-    'restore' => 'Wiederherstellen',
+    'unsaved' => 'Sie haben nicht gespeicherte Arbeit von :time',
+    'restore' => 'Weiterarbeiten',
     'restore_body' => 'Sie ersetzen, was jetzt im Formular steht.',
     'unsaved_discard_body' => 'Sie werden gelöscht. Das lässt sich nicht rückgängig machen.',
+    'saved_since' => ':name hat seitdem gespeichert. Wenn Sie weiterarbeiten, ersetzt Ihr nächstes Speichern das.',
+    'saved_since_own' => 'Sie haben seitdem gespeichert. Wenn Sie weiterarbeiten, ersetzt Ihr nächstes Speichern das.',
+    'replace_newer_title' => 'Ersetzen, was :name gespeichert hat?',
+    'replace_newer_body' => ':name hat diese Seite gespeichert, seit Sie Ihren Text geschrieben haben. Beim Speichern tritt Ihr Text an diese Stelle. Der Verlauf der Seite behält die andere Fassung.',
+    'replace_newer' => 'Meinen Text speichern',
+    'kept' => 'Für Sie behalten um :time. Besucher sehen das noch nicht.',
+    'not_kept' => 'Noch nicht behalten. Ihr Text steht noch in diesem Fenster, lassen Sie es also offen.',
+    'not_kept_too_large' => 'Nicht behalten: Die Seite ist zu groß. Speichern Sie selbst, bevor Sie gehen.',
 
     // A draft that was to go live by itself.
     'schedule_stopped_title' => '„:page“ geht nicht mehr von selbst online',

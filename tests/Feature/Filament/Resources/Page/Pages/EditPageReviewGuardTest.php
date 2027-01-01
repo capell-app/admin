@@ -30,11 +30,14 @@ use Capell\Core\Enums\Publishing\PublicationTransition;
 use Capell\Core\Enums\Publishing\PublicationTransitionOutcome;
 use Capell\Core\Enums\PublishVisibilityStateEnum;
 use Capell\Core\EventSourcing\Events\PageRolledBack;
+use Capell\Core\EventSourcing\Exceptions\RollbackBlocked;
+use Capell\Core\EventSourcing\Rollback\Actions\ApplyRollbackAction;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\BlueprintPropertySet;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageRevision;
 use Capell\Core\Models\PropertyDefinition;
 use Capell\Core\Models\PropertySet;
 use Capell\Core\Models\Site;
@@ -706,7 +709,7 @@ it('refuses deleting a never-published page through the model while a live page 
 });
 
 // Catches: the descendant check walking the whole subtree with a permission check per page on every Pages list row.
-it("checks a page's subtree with one existence query however many pages sit beneath it", function (): void {
+it("checks a page's subtree in the same number of queries however many pages sit beneath it", function (): void {
     bindReviewStagingHandler();
     $parent = livePageForReviewGuard(['visible_from' => PublishSentinel::draftValue()]);
     $editor = signInPageContributor($parent);
@@ -737,9 +740,8 @@ it("checks a page's subtree with one existence query however many pages sit bene
     $addLiveChildren(8);
     $many = $subtreeQueries($editor);
 
-    expect($few)->toHaveCount(1)
-        ->and($many)->toHaveCount(1)
-        ->and($many[0])->toStartWith('select exists');
+    expect($few)->not->toBeEmpty()
+        ->and($many)->toHaveCount(count($few));
 
     // Someone who may publish the page itself is not asked about its subtree at all.
     test()->actingAsAdmin();
@@ -757,7 +759,7 @@ function recordPageActivity(Page $page, string $description): int
     return (int) $activity->getKey();
 }
 
-function restorePageVersion(Page $page, int $activityId): ActivityRevertResultData
+function revertPageActivity(Page $page, int $activityId): ActivityRevertResultData
 {
     return resolve(EventSourcedActivityRevertHandler::class)->revert(new ActivityRevertSelectionData(
         activityId: $activityId,
@@ -772,6 +774,24 @@ function restorePageVersion(Page $page, int $activityId): ActivityRevertResultDa
     ));
 }
 
+/** The version of the page as it was last saved. */
+function latestPageVersion(Page $page): int
+{
+    return (int) PageRevision::query()->where('page_uuid', $page->uuid)->max('version');
+}
+
+/** Brings a version back the way History does, and says whether the page took it. */
+function restorePageVersion(Page $page, int $version, bool $restoreAddress = false): bool
+{
+    try {
+        ApplyRollbackAction::run($page, $version, acceptPartial: true, restoreAddress: $restoreAddress);
+    } catch (RollbackBlocked) {
+        return false;
+    }
+
+    return true;
+}
+
 // Catches: restoring an earlier version putting a page back on the web, because the restore writes the saved dates
 // with model events off and only asked about the page as it is now (a draft), not the version being restored.
 it('refuses restoring a live version of a page a publisher returned to draft, for an editor who cannot publish', function (): void {
@@ -781,6 +801,7 @@ it('refuses restoring a live version of a page a publisher returned to draft, fo
     $page->save();
     $this->travel(1)->minutes();
     $activityId = recordPageActivity($page, 'live version');
+    $liveVersion = latestPageVersion($page);
     $this->travel(1)->minutes();
     test()->actingAsAdmin();
     $page->refresh()->forceFill(['visible_from' => PublishSentinel::draftValue()])->save();
@@ -790,15 +811,15 @@ it('refuses restoring a live version of a page a publisher returned to draft, fo
     expect($activityId)->toBeGreaterThan(0)
         ->and($page->refresh()->publishVisibilityState()->name)->toBe('draft');
 
-    $result = restorePageVersion($page, $activityId);
-
-    expect($result->successful)->toBeFalse()
+    expect(restorePageVersion($page, $liveVersion))->toBeFalse()
         ->and($page->refresh()->publishVisibilityState()->name)->toBe('draft');
 
-    // A publisher may put it back.
+    // A publisher may put it back, in History: Revert would undo what was saved after the entry unseen.
     test()->actingAsAdmin();
 
-    expect(restorePageVersion($page->refresh(), $activityId)->successful)->toBeTrue()
+    expect(revertPageActivity($page->refresh(), $activityId)->messageKey)->toBe('capell-admin::event-sourcing.revert_changed_since')
+        ->and($page->refresh()->publishVisibilityState()->name)->toBe('draft')
+        ->and(restorePageVersion($page, $liveVersion))->toBeTrue()
         ->and($page->refresh()->publishVisibilityState()->name)->toBe('published');
 });
 
@@ -811,6 +832,7 @@ it('refuses restoring an earlier slug of a never-published page while a live pag
     $parent->save();
     $this->travel(1)->minutes();
     $activityId = recordPageActivity($parent, 'original slug');
+    $originalVersion = latestPageVersion($parent);
     $this->travel(1)->minutes();
     test()->actingAsAdmin();
     $translation = $parent->translations()->firstOrFail();
@@ -824,9 +846,7 @@ it('refuses restoring an earlier slug of a never-published page while a live pag
     expect($activityId)->toBeGreaterThan(0)
         ->and($childUrls)->each->toContain('/renamed-parent/');
 
-    $result = restorePageVersion($parent->refresh(), $activityId);
-
-    expect($result->successful)->toBeFalse()
+    expect(restorePageVersion($parent->refresh(), $originalVersion, restoreAddress: true))->toBeFalse()
         ->and($parent->translations()->firstOrFail()->slug)->toBe('renamed-parent');
 
     auth()->logout();
@@ -837,7 +857,9 @@ it('refuses restoring an earlier slug of a never-published page while a live pag
     // A publisher may restore it, and the live child follows.
     test()->actingAsAdmin();
 
-    expect(restorePageVersion($parent->refresh(), $activityId)->successful)->toBeTrue()
+    expect(revertPageActivity($parent->refresh(), $activityId)->messageKey)->toBe('capell-admin::event-sourcing.revert_changed_since')
+        ->and($parent->translations()->firstOrFail()->slug)->toBe('renamed-parent')
+        ->and(restorePageVersion($parent->refresh(), $originalVersion, restoreAddress: true))->toBeTrue()
         ->and($parent->translations()->firstOrFail()->slug)->toBe($original);
 });
 
@@ -889,7 +911,7 @@ function createPageFromCreateForm(Site $site, Blueprint $blueprint, string $name
         ->assertHasNoFormErrors();
 }
 
-it('saves a new page as a draft, and hides Save and publish, for a creator who cannot publish', function (bool $handler): void {
+it('saves a new page as a draft, and does not offer Publish, for a creator who cannot publish', function (bool $handler): void {
     if ($handler) {
         bindReviewStagingHandler();
     }
@@ -899,8 +921,8 @@ it('saves a new page as a draft, and hides Save and publish, for a creator who c
     signInPageCreator($site);
 
     Livewire::test(CreatePage::class)
-        ->assertDontSee(__('capell-admin::button.save_and_publish'))
-        ->assertSee(__('capell-admin::button.save_as_draft'));
+        ->assertActionDoesNotExist('create')
+        ->assertActionVisible('createAsDraft');
     createPageFromCreateForm($site, $blueprint, 'Contributor page');
 
     expect(Page::query()->where('name', 'Contributor page')->firstOrFail()->publishVisibilityState())

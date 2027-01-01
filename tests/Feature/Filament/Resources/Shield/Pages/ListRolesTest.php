@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Filament\Resources\Roles\Pages\EditRole;
 use Capell\Admin\Filament\Resources\Roles\Pages\ListRoles;
 use Capell\Admin\Filament\Resources\Roles\RoleResource;
 use Capell\Admin\Support\Users\UserListState;
 use Capell\Admin\Tests\Fixtures\Models\RealSiteScopedAdminResourceUser;
+use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Site;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Filament\Actions\Testing\TestAction;
@@ -30,9 +32,11 @@ it('links roles to the permission editing form from a row action', function (): 
 });
 
 it('uses clearer copy for the built-in select all permissions toggle', function (): void {
-    $component = RoleResource::getSelectAllFormComponent();
+    $role = Role::findOrCreate('content_manager', 'web');
 
-    expect($component->getLabel())->toBe(__('capell-admin::generic.role_select_all_permissions'));
+    Livewire::test(EditRole::class, ['record' => $role->getRouteKey()])
+        ->assertSuccessful()
+        ->assertSee(__('capell-admin::generic.role_select_all_permissions'));
 });
 
 it('uses Capell empty state copy for missing roles', function (): void {
@@ -84,6 +88,31 @@ it('keeps the built-in roles out of the delete action and bulk delete', function
         ->assertNotified(__('capell-admin::generic.role_system_not_deletable'));
 
     expect(Role::query()->whereKey($system->getKey())->exists())->toBeTrue();
+});
+
+it('keeps a role while pages of a type can only be opened with it, and lets it go once another role opens them too', function (): void {
+    $only = Role::findOrCreate('legal_team', 'web');
+    $second = Role::findOrCreate('content_manager', 'web');
+    $type = Blueprint::factory()->page()->createOne();
+    $type->syncRoleRestrictions([$only->getKey()]);
+
+    Livewire::test(ListRoles::class)
+        ->callAction(TestAction::make('delete')->table($only));
+
+    Livewire::test(ListRoles::class)
+        ->selectTableRecords([$only->getKey()])
+        ->callAction(TestAction::make('delete')->table()->bulk());
+
+    expect(Role::query()->whereKey($only->getKey())->exists())->toBeTrue()
+        ->and($type->refresh()->isRoleRestricted())->toBeTrue();
+
+    $type->syncRoleRestrictions([$only->getKey(), $second->getKey()]);
+
+    Livewire::test(ListRoles::class)
+        ->callAction(TestAction::make('delete')->table($only));
+
+    expect(Role::query()->whereKey($only->getKey())->exists())->toBeFalse()
+        ->and($type->refresh()->isRoleRestricted())->toBeTrue();
 });
 
 it('gives no row link to someone who cannot update roles, so a click never ends in a 403', function (): void {

@@ -11,8 +11,8 @@ For an end-to-end walkthrough with a flow diagram and the email notifications se
 Spatie's _team_ feature is enabled with `team_foreign_key = site_id`. Every role and permission assignment is scoped to a single site, so an editor for Site A does not implicitly have the same role on Site B.
 
 - **Middleware** — `SetSitePermissionScope` sets the active Spatie team to the current request's `site_id` before any authorisation check runs. Registered on the admin route group.
-- **Trait** — user models use `HasSitePermissions`, which wraps Spatie's role/permission helpers with site-aware variants (e.g. `assignRoleOnSite`, `hasRoleOnSite`).
-- **Admin** — the `Site` edit page has a _Permissions_ relation manager where you add users, assign roles for this site, and grant per-user overrides.
+- **Trait** — user models use `HasSitePermissions`, which wraps Spatie's role/permission helpers with site-aware variants (e.g. `assignRoleForSite`, `hasRoleForSite`).
+- **Admin** — the `Site` edit page has a **Manage site permissions** button, where you choose people and their roles for this site.
 
 ## Page-type role restrictions
 
@@ -29,8 +29,9 @@ The main button says what happens. `Capell\Admin\Actions\Pages\ResolvePageSaving
 | New, or not on the site | **Publish**                       | **Save draft** |
 | Live, no draft          | **Save**: visitors see it at once | **Save draft** |
 | Live, with a draft      | **Publish**                       | **Save draft** |
+| Has a date to go live   | **Save**: the date stays          | **Save draft** |
 
-There is one button, with an arrow. The arrow holds **Save draft** (**Save as draft** on a live page), **Schedule** and **Unpublish** (live page). Below a line are Sitemap, Replicate, Delete and what extensions add, and below another line the developer tools. Every save and publish goes into History by itself. Cmd/Ctrl+S does **Save** on a live page and **Save draft** everywhere else, so it never puts something live that was not live before.
+There is one button, with an arrow. The arrow holds **Save draft** (**Save as draft** on a live page), **Schedule** and **Unpublish** (live page). For a page or a draft that has a date, the arrow holds **Publish now**. Below a line are Sitemap, Replicate, Delete and what extensions add, and below another line the developer tools. Every save and publish goes into History by itself. Cmd/Ctrl+S does **Save** on a live page and **Save draft** everywhere else, so it never puts something live that was not live before.
 
 A page has one draft, shared by everybody who may edit the page. A live page with a draft opens on it and says "You have changes that are not live", who saved it and when. **Discard** asks once and brings back the live words. If the live page changed after the draft began, Publish names what changed and asks first.
 
@@ -65,7 +66,7 @@ Gate-based access control throughout the admin:
 | Policy                | Model (Shield subject) | Covers                                                                                                                                                                                                                                                                                                                                                         |
 | --------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PagePolicy`          | `Page`                 | view/create/update/delete/publish + page-type role restriction check                                                                                                                                                                                                                                                                                           |
-| `SitePolicy`          | `Site`                 | view/manage sites and the Permissions relation manager                                                                                                                                                                                                                                                                                                         |
+| `SitePolicy`          | `Site`                 | view/manage sites and **Manage site permissions**                                                                                                                                                                                                                                                                                                              |
 | `LayoutPolicy`        | `Layout`               | layout access                                                                                                                                                                                                                                                                                                                                                  |
 | `MediaPolicy`         | `Media`                | media access                                                                                                                                                                                                                                                                                                                                                   |
 | `RedirectPolicy`      | `PageUrl`              | redirect CRUD + import/export gates (redirects are stored in PageUrl), where adding, changing and importing also need `Delete`; a page's own URLs, including its automatic redirects, follow the owning record's policy (`view` for viewing, `update` for editing, deleting, restoring or replicating), and the review guard for any change other than viewing |
@@ -140,6 +141,8 @@ A package's own page-like record follows the same rule, and can be sent for revi
 Pictures on live pages follow the same review as the page. `Capell\Core\Support\Publishing\MediaReviewGuard` finds every record that shows a file: its owner, attachments, page and term properties, uses a package records in the content graph and, before a write, links pasted into stored text. If visitors see one of them, only somebody who may publish it can change the file, its words, its focal point or where it belongs, or delete it. A site, layout, theme or menu has no publish right of its own, so it accepts somebody who may change it, or who may publish pages on its site. `MediaPolicy` and the media model both ask, so a bulk action, an import or a package's own code gets the same answer.
 
 A package's record that visitors only meet as part of another, such as a section placed on a page, implements `Capell\Core\Contracts\Media\ShownThroughRecords` and returns the records it is placed on. A package with a file library of its own asks `MediaReviewGuard::firstNeedingReview()` with the records that use a file.
+
+A package that makes a record while a page is copied, such as a layout for the copy, adds its pictures inside `MediaReviewGuard::forNewRecord($record, fn () => ...)`. Only pictures on that record, made in the same request, are let through. Every other record keeps its review.
 
 ## Redirects
 

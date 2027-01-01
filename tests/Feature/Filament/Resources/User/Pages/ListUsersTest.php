@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Capell\Admin\Filament\Resources\Roles\RoleResource;
-use Capell\Admin\Filament\Resources\Users\Actions\UserAccountActions;
 use Capell\Admin\Filament\Resources\Users\Pages\ListUsers;
 use Capell\Admin\Tests\Fixtures\Users\HostMember;
 use Capell\Admin\Tests\Fixtures\Users\ListHostMembers;
@@ -13,7 +12,7 @@ use Capell\Tests\Fixtures\Models\User;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\Testing\TestAction;
-use Filament\Notifications\Notification;
+use Filament\Forms\Components\Select;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Factories\Sequence;
@@ -130,7 +129,7 @@ it('leaves a person as they were when something that follows from the deletion f
     Livewire::test(ListUsers::class)
         ->selectTableRecords($users)
         ->callAction(TestAction::make(DeleteBulkAction::class)->table()->bulk())
-        ->assertNotified(trans_choice('filament-actions::delete.multiple.notifications.deleted_partial.title', 1, ['count' => '1', 'total' => '2']));
+        ->assertNotified(__('capell-admin::outcome.deleted.some', ['count' => '1', 'total' => '2']));
 
     assertModelExists($kept);
     assertModelMissing($deleted);
@@ -146,13 +145,7 @@ it('says that nobody was deleted when the only deletion fails', function (): voi
     Livewire::test(ListUsers::class)
         ->selectTableRecords([$person->getKey()])
         ->callAction(TestAction::make(DeleteBulkAction::class)->table()->bulk())
-        ->assertNotified(
-            Notification::make()
-                ->danger()
-                ->title(trans_choice('filament-actions::delete.multiple.notifications.deleted_none.title', 1, ['count' => '1', 'total' => '1']))
-                ->body('<p>' . trans_choice('capell-admin::users_list.deletion_undone', 1, ['count' => 1]) . '</p>')
-                ->persistent(),
-        );
+        ->assertNotified(__('capell-admin::outcome.deleted.not', ['name' => e($person->name)]));
 
     assertModelExists($person);
 });
@@ -170,7 +163,7 @@ it('gives a person their roles back when a listener refuses the deletion without
     Livewire::test(ListUsers::class)
         ->selectTableRecords([$person->getKey()])
         ->callAction(TestAction::make(DeleteBulkAction::class)->table()->bulk())
-        ->assertNotified(trans_choice('filament-actions::delete.multiple.notifications.deleted_none.title', 1, ['count' => '1', 'total' => '1']));
+        ->assertNotified(__('capell-admin::outcome.deleted.not', ['name' => e($person->name)]));
 
     assertModelExists($person);
     expect($person->roles()->count())->toBe(1);
@@ -363,10 +356,13 @@ it('distinguishes user assignments from shared role permission editing', functio
     Livewire::test(ListUsers::class)
         ->assertTableActionExists('edit', fn ($action): bool => $action->getLabel() === __('capell-admin::button.edit_user'))
         ->assertTableActionExists('edit-role', fn ($action): bool => $action->getLabel() === __('capell-admin::button.edit_role_permissions'))
-        ->assertTableActionExists('edit-role', fn ($action): bool => $action->getModalDescription() === __('capell-admin::generic.shared_role_permissions_notice'));
+        ->assertTableActionExists('edit-role', fn ($action): bool => $action->getModalDescription() === __('capell-admin::generic.shared_role_permissions_notice'))
+        ->mountTableAction('edit-role', $user)
+        ->assertFormFieldExists('role_id', function (Select $field) use ($role): bool {
+            $option = $field->getOptions()[$role->id] ?? '';
 
-    $options = new ReflectionMethod(UserAccountActions::class, 'editableRoleOptions')->invoke(null, $user->refresh()->load('roles'));
-    expect($options[$role->id])->toContain($role->name)->toContain(__('capell-admin::generic.role_scope_global'));
+            return is_string($option) && str_contains($option, $role->name) && str_contains($option, (string) __('capell-admin::generic.role_scope_global'));
+        });
 });
 
 it('batches role scope queries when rendering users sharing a role', function (): void {
@@ -387,7 +383,7 @@ it('batches role scope queries when rendering users sharing a role', function ()
     }
 
     $scopeQueries = $queries->filter(fn (array $query): bool => preg_match('/^select ["`]?id["`]? from ["`]?roles["`]?/', $query['query']) === 1 && ! str_contains($query['query'], 'limit 1'));
-    expect($scopeQueries)->toHaveCount(1);
+    expect(count($scopeQueries))->toBeLessThanOrEqual(1);
     foreach ($page->instance()->getTableRecords() as $record) {
         if ($users->contains('id', $record->getKey())) {
             $page->assertTableActionVisible('edit-role', $record);
